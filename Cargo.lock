@@ -4388,7 +4388,8 @@ dependencies = [
 [[package]]
 name = "kanva"
 version = "0.1.0"
-source = "git+https://github.com/voxell-tech/velyst?rev=43f5fbb8b10e5d62920d91470b3180bf1063637f#43f5fbb8b10e5d62920d91470b3180bf1063637f"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b6826e30762edc8f87c9a7659acee5c244eb2ee0926491bbe4087bf4ea71fa37"
 dependencies = [
  "hashbrown 0.17.1",
  "imaging",
@@ -4398,7 +4399,8 @@ dependencies = [
 [[package]]
 name = "kanva_svg"
 version = "0.1.0"
-source = "git+https://github.com/voxell-tech/velyst?rev=43f5fbb8b10e5d62920d91470b3180bf1063637f#43f5fbb8b10e5d62920d91470b3180bf1063637f"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2ada779a0e9a34c3398b3b26f28af4e066c330546e716d904056b387cc8c8c93"
 dependencies = [
  "image",
  "kanva",
@@ -4408,7 +4410,8 @@ dependencies = [
 [[package]]
 name = "kanva_typst"
 version = "0.1.0"
-source = "git+https://github.com/voxell-tech/velyst?rev=43f5fbb8b10e5d62920d91470b3180bf1063637f#43f5fbb8b10e5d62920d91470b3180bf1063637f"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8614df319d8dfde0a8c96a68f946bf0741eafb1fd959db77240b57704434033f"
 dependencies = [
  "hayro-svg",
  "kanva",
@@ -7667,7 +7670,8 @@ dependencies = [
 [[package]]
 name = "typst_imaging"
 version = "0.1.0"
-source = "git+https://github.com/voxell-tech/velyst?rev=43f5fbb8b10e5d62920d91470b3180bf1063637f#43f5fbb8b10e5d62920d91470b3180bf1063637f"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bdb56689247de678e5cb1b0f7725782551f5d72ea6215774a70afe22c1bcccd0"
 dependencies = [
  "hayro-svg",
  "imaging",
@@ -8162,7 +8166,8 @@ dependencies = [
 [[package]]
 name = "velyst"
 version = "0.1.0"
-source = "git+https://github.com/voxell-tech/velyst?rev=43f5fbb8b10e5d62920d91470b3180bf1063637f#43f5fbb8b10e5d62920d91470b3180bf1063637f"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1224926c344261ead320477f6b8eb085f334b5f567f3579e4aa972ef33072ef8"
 dependencies = [
  "bevy",
  "bevy_vello",
