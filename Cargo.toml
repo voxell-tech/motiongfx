@@ -1,8 +1,6 @@
 [workspace]
 resolver = "2"
 members = ["crates/*", "examples/*", ]
-# Parked until velyst and bevy_vello support Bevy 0.20.
-exclude = ["crates/velyst_motiongfx"]
 
 [workspace.package]
 version = "0.5.0"
@@ -17,7 +15,7 @@ motiongfx_interp = { version = "0.5.0", path = "crates/motiongfx_interp", defaul
 motiongfx_scene = { version = "0.5.0", path = "crates/motiongfx_scene", default-features = false }
 bevy_motiongfx = { version = "0.5.0", path = "crates/bevy_motiongfx", default-features = false }
 peniko_motiongfx = { version = "0.5.0", path = "crates/peniko_motiongfx", default-features = false }
-velyst_motiongfx = { version = "0.4.0", path = "crates/velyst_motiongfx" }
+velyst_motiongfx = { version = "0.5.0", path = "crates/velyst_motiongfx" }
 
 # bevy
 bevy = { version = "0.20", default-features = false }
@@ -31,8 +29,8 @@ bevy_reflect = { version = "0.20", default-features = false }
 bevy_time = { version = "0.20", default-features = false }
 bevy_transform = { version = "0.20", default-features = false, features = ["bevy-support"] }
 bevy_color = { version = "0.20", default-features = false }
-bevy_vello = { version = "0.14", default-features = false }
-velyst = "0.0.1"
+bevy_vello = { version = "0.15", default-features = false }
+velyst = "0.1.0"
 
 # other
 field_path = "0.6.0"
@@ -61,3 +59,7 @@ opt-level = 1
 # Enable a large amount of optimization in the dev profile for dependencies.
 [profile.dev.package."*"]
 opt-level = 3
+
+# TEMP: velyst 0.1.0 is not on crates.io yet (voxell-tech/velyst#82).
+[patch.crates-io]
+velyst = { git = "https://github.com/voxell-tech/velyst", branch = "nixon/v0.1.0" }
