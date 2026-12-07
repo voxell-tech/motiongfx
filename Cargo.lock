@@ -4388,7 +4388,7 @@ dependencies = [
 [[package]]
 name = "kanva"
 version = "0.1.0"
-source = "git+https://github.com/voxell-tech/velyst?branch=nixon%2Fv0.1.0#9271cc9db100da82f3b4250257cab1adb36fa014"
+source = "git+https://github.com/voxell-tech/velyst?rev=43f5fbb8b10e5d62920d91470b3180bf1063637f#43f5fbb8b10e5d62920d91470b3180bf1063637f"
 dependencies = [
  "hashbrown 0.17.1",
  "imaging",
@@ -4398,7 +4398,7 @@ dependencies = [
 [[package]]
 name = "kanva_svg"
 version = "0.1.0"
-source = "git+https://github.com/voxell-tech/velyst?branch=nixon%2Fv0.1.0#9271cc9db100da82f3b4250257cab1adb36fa014"
+source = "git+https://github.com/voxell-tech/velyst?rev=43f5fbb8b10e5d62920d91470b3180bf1063637f#43f5fbb8b10e5d62920d91470b3180bf1063637f"
 dependencies = [
  "image",
  "kanva",
@@ -4408,7 +4408,7 @@ dependencies = [
 [[package]]
 name = "kanva_typst"
 version = "0.1.0"
-source = "git+https://github.com/voxell-tech/velyst?branch=nixon%2Fv0.1.0#9271cc9db100da82f3b4250257cab1adb36fa014"
+source = "git+https://github.com/voxell-tech/velyst?rev=43f5fbb8b10e5d62920d91470b3180bf1063637f#43f5fbb8b10e5d62920d91470b3180bf1063637f"
 dependencies = [
  "hayro-svg",
  "kanva",
@@ -7667,7 +7667,7 @@ dependencies = [
 [[package]]
 name = "typst_imaging"
 version = "0.1.0"
-source = "git+https://github.com/voxell-tech/velyst?branch=nixon%2Fv0.1.0#9271cc9db100da82f3b4250257cab1adb36fa014"
+source = "git+https://github.com/voxell-tech/velyst?rev=43f5fbb8b10e5d62920d91470b3180bf1063637f#43f5fbb8b10e5d62920d91470b3180bf1063637f"
 dependencies = [
  "hayro-svg",
  "imaging",
@@ -8162,7 +8162,7 @@ dependencies = [
 [[package]]
 name = "velyst"
 version = "0.1.0"
-source = "git+https://github.com/voxell-tech/velyst?branch=nixon%2Fv0.1.0#9271cc9db100da82f3b4250257cab1adb36fa014"
+source = "git+https://github.com/voxell-tech/velyst?rev=43f5fbb8b10e5d62920d91470b3180bf1063637f#43f5fbb8b10e5d62920d91470b3180bf1063637f"
 dependencies = [
  "bevy",
  "bevy_vello",

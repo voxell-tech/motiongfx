@@ -62,4 +62,4 @@ opt-level = 3
 
 # TEMP: velyst 0.1.0 is not on crates.io yet (voxell-tech/velyst#82).
 [patch.crates-io]
-velyst = { git = "https://github.com/voxell-tech/velyst", branch = "nixon/v0.1.0" }
+velyst = { git = "https://github.com/voxell-tech/velyst", rev = "43f5fbb8b10e5d62920d91470b3180bf1063637f" }
