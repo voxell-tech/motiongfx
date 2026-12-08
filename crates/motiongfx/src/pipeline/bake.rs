@@ -3,7 +3,7 @@ use typarena::type_table::TypeTable;
 
 use crate::ThreadSafe;
 use crate::action::{
-    ActionId, ActionTable, Segment, UntypedSubjectId,
+    ActionId, ActionTable, InterpStorage, Segment, UntypedSubjectId,
 };
 use crate::registry::LensRegistry;
 use crate::subject::SubjectId;
@@ -41,6 +41,9 @@ pub struct BakeClipCtx<'a, W> {
     pub subject: UntypedSubjectId,
     pub field: UntypedField,
     pub action_id: ActionId,
+    /// Trimmed by a later clip (live timelines): how far through it
+    /// got, which is where it leaves the field for the next clip.
+    pub progress_at_trim: Option<f32>,
     pub scratch: &'a mut BakeScratch,
     pub action_table: &'a mut ActionTable,
     pub lens_registry: &'a LensRegistry,
@@ -77,12 +80,34 @@ where
     let start = lens.get_ref(source).clone();
     let end = action(&start);
 
+    // Trimmed: the next clip starts from where this one got to.
+    let value_after_clip = match ctx.progress_at_trim {
+        Some(progress) => {
+            let eased_progress =
+                match ctx.action_table.ease(&ctx.action_id) {
+                    Some(ease) => ease.0(progress),
+                    None => progress,
+                };
+            match ctx
+                .action_table
+                .table()
+                .get::<InterpStorage<T>>(&ctx.action_id)
+            {
+                Some(interp) => {
+                    interp.0(&start, &end, eased_progress)
+                }
+                None => end.clone(),
+            }
+        }
+        None => end.clone(),
+    };
+
     let seg_col = ctx.action_table.ensure_segment_column::<T>();
     ctx.action_table.set_segment_by_column(
         ctx.action_id,
-        Segment::new(start, end.clone()),
+        Segment::new(start, end),
         seg_col,
     );
 
-    *lens.get_mut(source) = end;
+    *lens.get_mut(source) = value_after_clip;
 }

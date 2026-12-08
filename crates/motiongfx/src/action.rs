@@ -136,6 +136,11 @@ pub struct ActionClip {
     pub id: ActionId,
     pub start: Duration,
     pub duration: Duration,
+    /// Where this clip was trimmed: a later clip on the same field
+    /// starts here, before this one finished (live timelines). It plays
+    /// up to this point, its progress still measured over the whole
+    /// `duration`, so its easing curve is unchanged.
+    pub trimmed_at: Option<Duration>,
 }
 
 impl ActionClip {
@@ -144,6 +149,7 @@ impl ActionClip {
             id,
             start: Duration::ZERO,
             duration,
+            trimmed_at: None,
         }
     }
 
@@ -151,7 +157,22 @@ impl ActionClip {
     /// timeline rather than a panic deep in playback.
     #[inline]
     pub fn end(&self) -> Duration {
-        self.start.saturating_add(self.duration)
+        let end = self.start.saturating_add(self.duration);
+        match self.trimmed_at {
+            Some(trimmed_at) => end.min(trimmed_at.max(self.start)),
+            None => end,
+        }
+    }
+
+    /// How far through the clip (0 to 1) it got before it was
+    /// trimmed, if it was.
+    #[inline]
+    pub fn progress_at_trim(&self) -> Option<f32> {
+        self.trimmed_at
+            .filter(|at| {
+                *at < self.start.saturating_add(self.duration)
+            })
+            .map(|at| self.progress(at))
     }
 
     /// Normalized progress of `time` through this clip, in
@@ -203,6 +224,7 @@ mod tests {
             id: ActionId::PLACEHOLDER,
             start,
             duration,
+            trimmed_at: None,
         }
     }
 
@@ -223,6 +245,7 @@ mod tests {
             id: ActionId::PLACEHOLDER,
             start: Duration::MAX,
             duration: Duration::MAX,
+            trimmed_at: None,
         };
 
         assert_eq!(clip.end(), Duration::MAX);

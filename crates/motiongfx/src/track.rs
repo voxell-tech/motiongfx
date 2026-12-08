@@ -212,6 +212,106 @@ impl TrackFragment {
         self
     }
 
+    /// Live timelines: orders each field's clips by start and trims
+    /// each one where the next begins, so a new action takes over from
+    /// a running one instead of conflicting with it. Of two clips that
+    /// start together, the one added later is kept.
+    pub fn trim_overlapping_clips(&mut self) {
+        for sequence in self.sequences.values_mut() {
+            let mut clips: Vec<ActionClip> =
+                sequence.clips.iter().copied().collect();
+            clips.sort_by_key(|c| c.start);
+            let mut kept: Vec<ActionClip> =
+                Vec::with_capacity(clips.len());
+            for (index, clip) in clips.iter().enumerate() {
+                let mut clip = *clip;
+                clip.trimmed_at = None;
+                match clips.get(index + 1) {
+                    // Started together: the later one wins outright.
+                    Some(next) if next.start <= clip.start => {
+                        continue;
+                    }
+                    Some(next)
+                        if next.start
+                            < clip
+                                .start
+                                .saturating_add(clip.duration) =>
+                    {
+                        clip.trimmed_at = Some(next.start);
+                    }
+                    _ => {}
+                }
+                kept.push(clip);
+            }
+            if let Some(clips) = NonEmpty::from_vec(kept) {
+                sequence.clips = clips;
+            }
+        }
+    }
+
+    /// Drops every clip `keep` refuses, returning their ids; a field
+    /// left with none goes.
+    pub fn retain_clips(
+        &mut self,
+        mut keep: impl FnMut(&ActionClip) -> bool,
+    ) -> Vec<ActionId> {
+        let mut dropped = Vec::new();
+        self.sequences.retain(|_, sequence| {
+            let mut kept = Vec::with_capacity(sequence.clips.len());
+            for clip in sequence.clips.iter() {
+                if keep(clip) {
+                    kept.push(*clip);
+                } else {
+                    dropped.push(clip.id);
+                }
+            }
+            match NonEmpty::from_vec(kept) {
+                Some(clips) => {
+                    sequence.clips = clips;
+                    true
+                }
+                None => false,
+            }
+        });
+        self.duration = self
+            .sequences
+            .values()
+            .map(Sequence::end)
+            .max()
+            .unwrap_or(Duration::ZERO);
+        dropped
+    }
+
+    pub fn duration(&self) -> Duration {
+        self.duration
+    }
+
+    /// Adds a sequence's clips to the field's, unordered and maybe
+    /// overlapping, without the overlap report: for live timelines,
+    /// which put them in order and trim them next
+    /// ([`Self::trim_overlapping_clips`]).
+    pub fn merge_unordered(
+        &mut self,
+        key: ActionKey,
+        new_sequence: Sequence,
+    ) {
+        match self.sequences.get_mut(&key) {
+            Some(sequence) => {
+                sequence.clips.extend(new_sequence.clips)
+            }
+            None => {
+                self.sequences.insert(key, new_sequence);
+            }
+        }
+    }
+
+    /// Its clips, per field.
+    pub fn into_sequences(
+        self,
+    ) -> impl Iterator<Item = (ActionKey, Sequence)> {
+        self.sequences.into_iter()
+    }
+
     pub fn compile(self) -> Track {
         let mut sequences =
             self.sequences.into_iter().collect::<Vec<_>>();
@@ -519,6 +619,26 @@ impl Track {
     #[inline]
     pub fn conflicts(&self) -> &[FieldConflict] {
         &self.conflicts
+    }
+}
+
+impl Track {
+    /// The fragment this track was compiled from (its clips, per
+    /// field), to add to and compile again.
+    pub fn to_fragment(&self) -> TrackFragment {
+        let mut fragment = TrackFragment::silent(self.duration);
+        for (key, span) in self.sequence_spans.iter() {
+            let clips = self.clips(*span);
+            let Some((first, rest)) = clips.split_first() else {
+                continue;
+            };
+            let mut sequence = Sequence::new(*first);
+            for clip in rest {
+                sequence.clips.push(*clip);
+            }
+            fragment = fragment.upsert_sequence(*key, sequence);
+        }
+        fragment
     }
 }
 
@@ -857,6 +977,7 @@ mod tests {
                 id,
                 start: cs(start),
                 duration: cs(dur),
+                trimmed_at: None,
             }
         }
 
