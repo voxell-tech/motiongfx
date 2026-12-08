@@ -28,7 +28,7 @@ let p = ease::cubic::ease_in_out(0.25);
 ```
 
 Families: `sine`, `quad`, `cubic`, `quart`, `quint`, `expo`, `circ`,
-`back`, `elastic`. They follow the definitions from
+`back`, `elastic`, `bounce`. They follow the definitions from
 [easings.net](https://easings.net/).
 
 ## Interpolation
