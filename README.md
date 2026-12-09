@@ -1,3 +1,10 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/logo/motiongfx-logo-dark.svg">
+    <img src="assets/logo/motiongfx-logo-light.svg" alt="MotionGfx" width="160">
+  </picture>
+</p>
+
 # MotionGfx
 
 [![License](https://img.shields.io/badge/license-MIT%2FApache-blue.svg)](https://github.com/voxell-tech/motiongfx#license)
