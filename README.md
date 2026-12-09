@@ -15,9 +15,7 @@
 [**MotionGfx**](https://motiongfx.voxell.dev) is a backend-agnostic motion graphics creation framework.
 Free and open-source forever.
 
-<p align="center">
-  <img src="assets/hero.webp" alt="A turbofan engine assembles itself, part by part, animated with MotionGfx.">
-</p>
+https://github.com/user-attachments/assets/22242aee-7aa0-4c5d-be27-5205b69d9ccf
 
 ## Features
 
