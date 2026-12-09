@@ -1,8 +1,6 @@
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/logo/motiongfx-logo-dark.svg">
-    <img src="assets/logo/motiongfx-logo-light.svg" alt="MotionGfx" width="160">
-  </picture>
+  <img src="assets/logo/motiongfx-logo-dark.svg#gh-dark-mode-only" alt="MotionGfx" width="160">
+  <img src="assets/logo/motiongfx-logo-light.svg#gh-light-mode-only" alt="MotionGfx" width="160">
 </p>
 
 # MotionGfx
