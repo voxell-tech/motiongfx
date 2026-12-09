@@ -32,6 +32,7 @@ fn spawn_timeline(
         ease::circ::ease_in_out,
         ease::back::ease_in_out,
         ease::elastic::ease_in_out,
+        ease::bounce::ease_in_out,
     ];
 
     let capacity = easings.len();
