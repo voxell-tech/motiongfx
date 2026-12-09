@@ -15,7 +15,7 @@
 [**MotionGfx**](https://motiongfx.voxell.dev) is a backend-agnostic motion graphics creation framework.
 Free and open-source forever.
 
-https://github.com/user-attachments/assets/64069b70-4ec5-4d63-9335-bc9708b40096
+https://github.com/user-attachments/assets/3adb8267-900d-406d-ae9d-b23aa2945d1c
 
 ## Features
 
