@@ -18,7 +18,7 @@
 Free and open-source forever.
 
 <p align="center">
-  <img src="assets/hero.webp" alt="Ten bars grow upward one after another, then play back in reverse.">
+  <img src="assets/hero.webp" alt="A turbofan engine assembles itself, part by part, animated with MotionGfx.">
 </p>
 
 ## Features
