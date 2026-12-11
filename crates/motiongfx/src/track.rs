@@ -172,9 +172,8 @@ impl TrackFragment {
     }
 
     /// A fragment with no clips of its own, reserving `duration` of
-    /// time - for a slot in the tree nothing resolves into an action
-    /// yet.
-    pub fn silent(duration: Duration) -> Self {
+    /// time.
+    pub fn sleep(duration: Duration) -> Self {
         Self {
             sequences: HashMap::new(),
             duration,
