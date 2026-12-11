@@ -2,7 +2,10 @@
 //! direction, and the sampled state must match that instant exactly,
 //! not whatever the timeline last happened to visit.
 
+use core::time::Duration;
+
 use motiongfx::prelude::*;
+use motiongfx::track::delay;
 
 mod common;
 use common::{
@@ -120,14 +123,18 @@ fn parallel_branch_order_does_not_change_playback() {
         // `a` moves x now and y at 1s; `b` moves y now and x at 1s.
         let a = [
             move_to(path!(Transform.translation.x), 1.0),
-            TrackFragment::silent(ms(500)),
-            move_to(path!(Transform.translation.y), 1.0),
+            delay(
+                ms(500),
+                move_to(path!(Transform.translation.y), 1.0),
+            ),
         ]
         .ord_chain();
         let b = [
             move_to(path!(Transform.translation.y), 2.0),
-            TrackFragment::silent(ms(500)),
-            move_to(path!(Transform.translation.x), 2.0),
+            delay(
+                ms(500),
+                move_to(path!(Transform.translation.x), 2.0),
+            ),
         ]
         .ord_chain();
         let track = if a_first { [a, b] } else { [b, a] }.ord_all();
@@ -163,6 +170,62 @@ fn parallel_branch_order_does_not_change_playback() {
             assert!(
                 (x - ex).abs() < 1e-3 && (y - ey).abs() < 1e-3,
                 "a_first = {a_first}: ({x}, {y}), expected ({ex}, {ey})"
+            );
+        }
+    }
+}
+
+/// A clip sharing its start with a zero-duration clip still plays,
+/// starting from the value the zero-duration clip set.
+#[test]
+fn zero_duration_clip_does_not_hide_a_clip_at_the_same_start() {
+    for instant_first in [true, false] {
+        let mut registry = Registry::new();
+        let mut builder = registry.create_builder::<World>();
+        let mut move_to = |value: f32, duration| {
+            builder
+                .act_builder(
+                    CUBE,
+                    path!(Transform.translation.x),
+                    move |_| value,
+                )
+                .with_interp(lerp_f32)
+                .play(duration)
+        };
+
+        // The long move has the smaller action id.
+        let long = move_to(20.0, s(1));
+        let instant = move_to(10.0, Duration::ZERO);
+        let track = if instant_first {
+            [instant, long]
+        } else {
+            [long, instant]
+        }
+        .ord_all();
+
+        let mut timeline = builder.compile(track.compile());
+        let mut world = world_starting_at(Vec3::default());
+        timeline.bake_actions(&registry, &world);
+
+        // Forward, then backward.
+        for (millis, expected) in [
+            (0, 10.0),
+            (500, 15.0),
+            (750, 17.5),
+            (1000, 20.0),
+            (250, 12.5),
+        ] {
+            let x = sample_at(
+                &registry,
+                &mut timeline,
+                &mut world,
+                ms(millis),
+            )
+            .x;
+            assert!(
+                (x - expected).abs() < 1e-3,
+                "instant_first = {instant_first}, {millis}ms: \
+                 {x}, expected {expected}"
             );
         }
     }

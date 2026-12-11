@@ -300,12 +300,11 @@ impl TrackFragment {
 
         // `clip_arena` stays grouped by sequence for the per-field
         // spans; `bake_order` is the same clips in start-time order,
-        // ties by `ActionId`.
+        // ties broken as in playback so baked values chain the same.
         let mut bake_order =
             (0..clip_arena.len() as u32).collect::<Box<[_]>>();
         bake_order.sort_unstable_by_key(|&i| {
-            let clip = &clip_arena[i as usize];
-            (clip.start, clip.id)
+            clip_arena[i as usize].sort_key()
         });
 
         Track {
@@ -455,7 +454,7 @@ pub struct Track {
     /// Contiguous storage of all action clips.
     clip_arena: Box<[ActionClip]>,
 
-    /// `clip_arena` indices in start-time order, ties by `ActionId`.
+    /// `clip_arena` indices sorted by [`ActionClip::sort_key`].
     bake_order: Box<[u32]>,
 
     /// Clips this track dropped to resolve overlapping actions on
@@ -502,7 +501,8 @@ impl Track {
         &self.clip_arena[span.offset..span.offset + span.len]
     }
 
-    /// Every clip in start-time order, ties broken by `ActionId`.
+    /// Every clip in start-time order, zero-duration clips first on
+    /// ties, then by `ActionId`.
     #[inline]
     pub fn bake_clips(
         &self,
@@ -979,6 +979,24 @@ mod tests {
 
             assert_eq!(starts, [cs(0), cs(100)]);
             assert_eq!(track.duration(), cs(150));
+        }
+
+        #[test]
+        fn zero_duration_clips_sort_first_on_start_ties() {
+            let id = ids(2);
+            let long = clip(id[0], 0, 100);
+            let instant = clip(id[1], 0, 0);
+
+            for clips in [[long, instant], [instant, long]] {
+                let track = TrackFragment::new()
+                    .upsert_sequence(key("a"), seq(&clips))
+                    .compile();
+
+                let (_, span) = track.sequences_spans()[0];
+                assert_eq!(track.clips(span), [instant, long]);
+                assert_eq!(baked(&track), [id[1], id[0]]);
+                assert_eq!(track.duration(), cs(100));
+            }
         }
 
         #[test]

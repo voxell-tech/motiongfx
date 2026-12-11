@@ -48,19 +48,18 @@ impl Sequence {
         }
     }
 
-    /// Sorts clips by start time, ties by [`ActionId`](crate::action::ActionId).
+    /// Sorts clips by [`ActionClip::sort_key`].
     ///
     /// Sampling assumes this order, but parallel branches can append
     /// clips out of it.
     pub(crate) fn sort_by_start(&mut self) {
-        let key = |clip: &ActionClip| (clip.start, clip.id);
-        if self.clips.iter().is_sorted_by_key(key) {
+        if self.clips.iter().is_sorted_by_key(ActionClip::sort_key) {
             return;
         }
 
         let mut clips: Vec<ActionClip> =
             self.clips.iter().copied().collect();
-        clips.sort_unstable_by_key(key);
+        clips.sort_unstable_by_key(ActionClip::sort_key);
         self.clips = NonEmpty::from_vec(clips)
             .expect("sorting keeps every clip");
     }
