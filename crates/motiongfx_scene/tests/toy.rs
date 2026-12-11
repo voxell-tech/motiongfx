@@ -369,6 +369,10 @@ fn sleep_pauses_the_timeline_without_changing_values() {
     sample_at(&mut timeline, &runtime_registry, &mut world, ms(250));
     assert_eq!(world.points[&0].x, 5.0);
 
+    // Past the sleep, but the follow-up only steps at its end.
+    sample_at(&mut timeline, &runtime_registry, &mut world, ms(375));
+    assert_eq!(world.points[&0].x, 5.0);
+
     sample_at(&mut timeline, &runtime_registry, &mut world, ms(400));
     assert_eq!(world.points[&0].x, 10.0);
 }
