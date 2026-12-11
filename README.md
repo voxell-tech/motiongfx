@@ -1,3 +1,8 @@
+<p align="center">
+  <img src="assets/logo/motiongfx-logo-dark.svg#gh-dark-mode-only" alt="MotionGfx" width="160">
+  <img src="assets/logo/motiongfx-logo-light.svg#gh-light-mode-only" alt="MotionGfx" width="160">
+</p>
+
 # MotionGfx
 
 [![License](https://img.shields.io/badge/license-MIT%2FApache-blue.svg)](https://github.com/voxell-tech/motiongfx#license)
@@ -10,9 +15,7 @@
 [**MotionGfx**](https://motiongfx.voxell.dev) is a backend-agnostic motion graphics creation framework.
 Free and open-source forever.
 
-<p align="center">
-  <img src="assets/hero.webp" alt="Ten bars grow upward one after another, then play back in reverse.">
-</p>
+https://github.com/user-attachments/assets/3f49367d-6163-449d-9f5a-581436443eb2
 
 ## Features
 

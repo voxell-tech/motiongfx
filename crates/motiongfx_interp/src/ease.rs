@@ -263,3 +263,57 @@ pub mod elastic {
         }
     }
 }
+
+/// A ball dropped onto the target: it lands, rebounds in smaller and
+/// smaller hops, and comes to rest (Robert Penner's bounce).
+pub mod bounce {
+    /// The bounce's stiffness and the share of the curve each hop
+    /// takes (Penner's constants).
+    const STIFFNESS: f32 = 7.5625;
+    const HOP_SHARE: f32 = 2.75;
+
+    #[inline]
+    pub fn ease_out(t: f32) -> f32 {
+        if t < 1.0 / HOP_SHARE {
+            STIFFNESS * t * t
+        } else if t < 2.0 / HOP_SHARE {
+            let t = t - 1.5 / HOP_SHARE;
+            STIFFNESS * t * t + 0.75
+        } else if t < 2.5 / HOP_SHARE {
+            let t = t - 2.25 / HOP_SHARE;
+            STIFFNESS * t * t + 0.9375
+        } else {
+            let t = t - 2.625 / HOP_SHARE;
+            STIFFNESS * t * t + 0.984375
+        }
+    }
+
+    #[inline]
+    pub fn ease_in(t: f32) -> f32 {
+        1.0 - ease_out(1.0 - t)
+    }
+
+    #[inline]
+    pub fn ease_in_out(t: f32) -> f32 {
+        if t < 0.5 {
+            (1.0 - ease_out(1.0 - 2.0 * t)) * 0.5
+        } else {
+            (1.0 + ease_out(2.0 * t - 1.0)) * 0.5
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn starts_and_rests_on_its_ends() {
+            for ease in [ease_in, ease_out, ease_in_out] {
+                assert!(ease(0.0).abs() < 1e-5);
+                assert!((ease(1.0) - 1.0).abs() < 1e-5);
+            }
+            // The first landing, at 1/2.75 of the way, reaches the target.
+            assert!((ease_out(1.0 / HOP_SHARE) - 1.0).abs() < 1e-5);
+        }
+    }
+}
