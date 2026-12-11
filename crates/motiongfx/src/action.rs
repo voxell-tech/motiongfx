@@ -154,6 +154,13 @@ impl ActionClip {
         self.start.saturating_add(self.duration)
     }
 
+    /// Orders clips by start time, then zero-duration clips first, then
+    /// by [`ActionId`].
+    #[inline]
+    pub(crate) fn sort_key(&self) -> (Duration, bool, ActionId) {
+        (self.start, !self.duration.is_zero(), self.id)
+    }
+
     /// Normalized progress of `time` through this clip, in
     /// \[0.0..=1.0\].
     ///
