@@ -103,67 +103,66 @@ fn backward_jump_into_a_gap_holds_the_preceding_clips_end() {
     );
 }
 
-/// Parallel branches on one field play the same whichever is listed
-/// first.
+/// Parallel branches play the same whichever is listed first, even
+/// when they animate the same fields in a different order.
 #[test]
 fn parallel_branch_order_does_not_change_playback() {
-    let play = |nudge_first: bool| {
+    let play = |a_first: bool| {
         let mut registry = Registry::new();
         let mut builder = registry.create_builder::<World>();
-
-        // Slide in from x = -5 to 0, then two seconds in, nudge right.
-        let slide_in = builder
-            .act_builder(CUBE, path!(Transform.translation.x), |_| {
-                0.0
-            })
-            .with_interp(lerp_f32)
-            .play(ms(500));
-        let nudge = [
-            TrackFragment::silent(s(2)),
+        let mut move_to = |path: Path<Transform, f32>, value: f32| {
             builder
-                .act_builder(
-                    CUBE,
-                    path!(Transform.translation.x),
-                    |x: &f32| x + 1.0,
-                )
+                .act_builder(CUBE, path, move |_| value)
                 .with_interp(lerp_f32)
-                .play(ms(500)),
+                .play(ms(500))
+        };
+
+        // `a` moves x now and y at 1s; `b` moves y now and x at 1s.
+        let a = [
+            move_to(path!(Transform.translation.x), 1.0),
+            TrackFragment::silent(ms(500)),
+            move_to(path!(Transform.translation.y), 1.0),
         ]
         .ord_chain();
-        let track = if nudge_first {
-            [nudge, slide_in]
-        } else {
-            [slide_in, nudge]
-        }
-        .ord_all();
+        let b = [
+            move_to(path!(Transform.translation.y), 2.0),
+            TrackFragment::silent(ms(500)),
+            move_to(path!(Transform.translation.x), 2.0),
+        ]
+        .ord_chain();
+        let track = if a_first { [a, b] } else { [b, a] }.ord_all();
 
         let mut timeline = builder.compile(track.compile());
-        let mut world = world_starting_at(Vec3 {
-            x: -5.0,
-            ..Default::default()
-        });
+        let mut world = world_starting_at(Vec3::default());
         timeline.bake_actions(&registry, &world);
 
-        // Forward through both clips and the gap, then backward.
-        [0, 250, 500, 1000, 2250, 2500, 1000, 250].map(|millis| {
-            sample_at(
+        // Forward through both moves, then backward to the start.
+        [250, 500, 1250, 1500, 750, 0].map(|millis| {
+            let position = sample_at(
                 &registry,
                 &mut timeline,
                 &mut world,
                 ms(millis),
-            )
-            .x
+            );
+            (position.x, position.y)
         })
     };
 
-    let expected = [-5.0, -2.5, 0.0, 0.0, 0.5, 1.0, 0.0, -2.5];
-    for nudge_first in [false, true] {
-        for (x, expected) in
-            play(nudge_first).into_iter().zip(expected)
+    let expected = [
+        (0.5, 1.0),
+        (1.0, 2.0),
+        (1.5, 1.5),
+        (2.0, 1.0),
+        (1.0, 2.0),
+        (0.0, 0.0),
+    ];
+    for a_first in [true, false] {
+        for ((x, y), (ex, ey)) in
+            play(a_first).into_iter().zip(expected)
         {
             assert!(
-                (x - expected).abs() < 1e-3,
-                "nudge_first = {nudge_first}: x = {x}, expected {expected}"
+                (x - ex).abs() < 1e-3 && (y - ey).abs() < 1e-3,
+                "a_first = {a_first}: ({x}, {y}), expected ({ex}, {ey})"
             );
         }
     }
