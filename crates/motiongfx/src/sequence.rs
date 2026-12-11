@@ -1,5 +1,6 @@
 use core::time::Duration;
 
+use alloc::vec::Vec;
 use nonempty::NonEmpty;
 
 use crate::action::ActionClip;
@@ -46,11 +47,27 @@ impl Sequence {
             clip.start = clip.start.saturating_add(duration);
         }
     }
+
+    /// Sorts clips by [`ActionClip::sort_key`].
+    ///
+    /// Sampling assumes this order, but parallel branches can append
+    /// clips out of it.
+    pub(crate) fn sort_by_start(&mut self) {
+        if self.clips.iter().is_sorted_by_key(ActionClip::sort_key) {
+            return;
+        }
+
+        let mut clips: Vec<ActionClip> =
+            self.clips.iter().copied().collect();
+        clips.sort_unstable_by_key(ActionClip::sort_key);
+        self.clips = NonEmpty::from_vec(clips)
+            .expect("sorting keeps every clip");
+    }
 }
 
 impl Sequence {
-    /// Reports every clip from `first_new` on that starts before the
-    /// clip listed ahead of it, and every earlier clip it overlaps.
+    /// Logs an error for each clip from index `first_new` onwards that
+    /// overlaps a clip listed before it.
     #[cfg(feature = "tracing")]
     fn report_conflicts_from(&self, first_new: usize) {
         // The latest end time among all clips before the new clips.
@@ -65,20 +82,6 @@ impl Sequence {
         for (index, clip) in
             self.clips.iter().enumerate().skip(first_new)
         {
-            if let Some(prev) = index
-                .checked_sub(1)
-                .and_then(|prev_index| self.clips.get(prev_index))
-                .filter(|prev| clip.start < prev.start)
-            {
-                tracing::error!(
-                    "`ActionClip` {} starts at {:?}, before clip {} at {:?} on the same field",
-                    index,
-                    clip.start,
-                    index - 1,
-                    prev.start,
-                );
-            }
-
             // No earlier clip reaches this clip, so nothing can
             // overlap it and the scan is skipped.
             if clip.start < max_end {
