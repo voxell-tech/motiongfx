@@ -61,3 +61,15 @@ pub fn round(x: f64) -> f64 {
 pub fn round(x: f64) -> f64 {
     libm::round(x)
 }
+
+#[cfg(feature = "std")]
+#[inline]
+pub fn exp(x: f32) -> f32 {
+    x.exp()
+}
+
+#[cfg(not(feature = "std"))]
+#[inline]
+pub fn exp(x: f32) -> f32 {
+    libm::expf(x)
+}
