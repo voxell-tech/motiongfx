@@ -1,9 +1,6 @@
-use std::time::Duration;
-
 use bevy::camera::Hdr;
 use bevy::color::palettes;
 use bevy::prelude::*;
-use bevy_motiongfx::BevyMotionGfxPlugin;
 use bevy_motiongfx::prelude::*;
 
 fn main() {
@@ -16,7 +13,6 @@ fn main() {
 
 fn spawn_timeline(
     mut commands: Commands,
-    mut motiongfx: ResMut<MotionGfxManager>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
@@ -49,43 +45,33 @@ fn spawn_timeline(
         .id();
 
     // Build the timeline.
-    let mut b = motiongfx.create_builder();
-
     // Generate slide sequences.
-    let slide0 = b
-        .act(cube, path!(Transform.scale), |_| Vec3::ONE)
+    let slide0 = act(cube, path!(Transform.scale), to(Vec3::ONE))
         .with_ease(ease::cubic::ease_out)
-        .play(s(1))
-        .compile();
+        .play(s(1));
 
     let slide1 = [
         [
-            b.act(cube, path!(Transform.translation.x), move |_| {
-                -X_OFFSET
-            })
-            .with_ease(ease::cubic::ease_out)
-            .play(s(1)),
-            b.act(
+            act(cube, path!(Transform.translation.x), to(-X_OFFSET))
+                .with_ease(ease::cubic::ease_out)
+                .play(s(1)),
+            act(
                 cube_mat_id,
                 path!(StandardMaterial.base_color),
-                move |_| palettes::tailwind::ZINC_700.into(),
+                to(palettes::tailwind::ZINC_700.into()),
             )
             .with_ease(ease::cubic::ease_out)
             .play(s(1)),
         ]
         .ord_all(),
-        b.act(sphere, path!(Transform.scale), |_| Vec3::ONE)
+        act(sphere, path!(Transform.scale), to(Vec3::ONE))
             .with_ease(ease::cubic::ease_out)
             .play(s(1)),
     ]
-    .ord_flow(cs(10))
-    .compile();
+    .ord_flow(cs(10));
 
-    let timeline = b.compile(TrackList(nonempty![slide0, slide1]));
-    commands.spawn((
-        motiongfx.add_timeline(timeline),
-        RealtimePlayer::new().with_playing(true),
-    ));
+    let timeline = Timeline::from_sections([slide0, slide1]);
+    commands.spawn(BevyTimeline::new(timeline));
 }
 
 fn setup(mut commands: Commands) {
@@ -107,65 +93,51 @@ fn setup(mut commands: Commands) {
 }
 
 fn slide_movement(
-    mut motiongfx: ResMut<MotionGfxManager>,
-    mut q_timelines: Query<(&TimelineId, &mut RealtimePlayer)>,
+    mut players: Query<(
+        &BevyTimeline,
+        &mut BevyPlayhead,
+        &mut Player,
+    )>,
     keys: Res<ButtonInput<KeyCode>>,
 ) {
-    for (id, mut player) in q_timelines.iter_mut() {
-        if let Some(timeline) = motiongfx.get_timeline_mut(id) {
-            if keys.just_pressed(KeyCode::ArrowRight) {
-                // Move to the start of the next track.
-                let target_index = timeline.curr_index() + 1;
-                timeline.set_target_track(target_index);
-                timeline.set_target_time(s(0));
+    for (timeline, mut playhead, mut player) in &mut players {
+        let section = playhead.section(timeline);
+        let start = timeline.section(section).0;
+        let next = section + 1;
+        let last = section.saturating_sub(1);
 
-                player.set_playing(false);
-            }
+        if keys.just_pressed(KeyCode::ArrowRight) {
+            playhead.enter_section(timeline, next, SectionEnd::Start);
+            player.is_playing = false;
+        }
 
-            if keys.just_pressed(KeyCode::ArrowLeft) {
-                // Move to the start of the previous track.
-                let target_index =
-                    timeline.curr_index().saturating_sub(1);
-                timeline.set_target_track(target_index);
-                timeline.set_target_time(s(0));
+        if keys.just_pressed(KeyCode::ArrowLeft) {
+            playhead.enter_section(timeline, last, SectionEnd::Start);
+            player.is_playing = false;
+        }
 
-                player.set_playing(false);
-            }
-
-            if keys.just_pressed(KeyCode::Space) {
-                if keys.any_pressed([
-                    KeyCode::ShiftLeft,
-                    KeyCode::ShiftRight,
-                ]) {
-                    player.set_playing(true).set_time_scale(-1.0);
-
-                    if timeline.curr_time() == Duration::ZERO
-                        && timeline.curr_index() > 0
-                    {
-                        // Move to the end of the previous track.
-                        let target_index =
-                            timeline.curr_index().saturating_sub(1);
-                        timeline.set_target_track(target_index);
-                        // Clamped to the new track's duration.
-                        timeline.set_target_time(Duration::MAX);
-                    }
-                } else {
-                    player.set_playing(true).set_time_scale(1.0);
-
-                    if timeline.is_track_end()
-                        && !timeline.is_complete()
-                    {
-                        // Move to the start of the next track.
-                        let target_index = timeline.curr_index() + 1;
-                        timeline.set_target_track(target_index);
-                        timeline.set_target_time(s(0));
-                    }
+        if keys.just_pressed(KeyCode::Space) {
+            player.is_playing = true;
+            let shift = [KeyCode::ShiftLeft, KeyCode::ShiftRight];
+            if keys.any_pressed(shift) {
+                player.speed = -1.0;
+                if playhead.moment() == start.into() && section > 0 {
+                    let end = SectionEnd::End;
+                    playhead.enter_section(timeline, last, end);
+                }
+            } else {
+                player.speed = 1.0;
+                if playhead.is_at_section_end(timeline)
+                    && !playhead.is_at_end(timeline)
+                {
+                    let start = SectionEnd::Start;
+                    playhead.enter_section(timeline, next, start);
                 }
             }
+        }
 
-            if keys.just_pressed(KeyCode::Escape) {
-                player.set_playing(false);
-            }
+        if keys.just_pressed(KeyCode::Escape) {
+            player.is_playing = false;
         }
     }
 }

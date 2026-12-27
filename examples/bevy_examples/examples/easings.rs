@@ -4,7 +4,6 @@ use bevy::light::NotShadowCaster;
 use bevy::post_process::bloom::Bloom;
 use bevy::prelude::*;
 use bevy_examples::timeline_movement;
-use bevy_motiongfx::BevyMotionGfxPlugin;
 use bevy_motiongfx::prelude::*;
 
 fn main() {
@@ -17,7 +16,6 @@ fn main() {
 
 fn spawn_timeline(
     mut commands: Commands,
-    mut motiongfx: ResMut<MotionGfxManager>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
@@ -73,24 +71,22 @@ fn spawn_timeline(
     }
 
     // Build the timeline.
-    let mut b = motiongfx.create_builder();
-
     let track = easings
         .into_iter()
         .enumerate()
         .map(|(i, ease_fn)| {
             [
-                b.act(
+                act(
                     sphere_ids[i],
                     path!(Transform.translation.x),
-                    |x| x + 10.0,
+                    by(10.0),
                 )
                 .with_ease(ease_fn)
                 .play(s(1)),
-                b.act(
+                act(
                     sphere_mat_ids[i],
                     path!(StandardMaterial.emissive),
-                    move |_| red,
+                    to(red),
                 )
                 .with_ease(ease_fn)
                 .play(s(1)),
@@ -99,13 +95,7 @@ fn spawn_timeline(
         })
         .ord_chain();
 
-    let tracks = track.compile();
-
-    let timeline = b.compile(tracks);
-    commands.spawn((
-        motiongfx.add_timeline(timeline),
-        RealtimePlayer::new().with_playing(true),
-    ));
+    commands.spawn(BevyTimeline::new(track));
 }
 
 fn setup(mut commands: Commands) {

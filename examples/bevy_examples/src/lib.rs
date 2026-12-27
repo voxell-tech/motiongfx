@@ -1,39 +1,35 @@
 use bevy::prelude::*;
 use bevy_motiongfx::prelude::*;
 
+/// Lets the keys move every timeline.
 pub fn timeline_movement(
-    mut motiongfx: ResMut<MotionGfxManager>,
-    mut q_timelines: Query<(&TimelineId, &mut RealtimePlayer)>,
+    mut players: Query<(
+        &BevyTimeline,
+        &mut BevyPlayhead,
+        &mut Player,
+    )>,
     keys: Res<ButtonInput<KeyCode>>,
     time: Res<Time>,
-) -> Result {
-    for (id, mut player) in q_timelines.iter_mut() {
-        if let Some(timeline) = motiongfx.get_timeline_mut(id) {
-            if keys.any_pressed([KeyCode::KeyD, KeyCode::ArrowRight])
-            {
-                player.set_playing(false);
-                timeline.advance_time(time.delta());
-            }
+) {
+    for (timeline, mut playhead, mut player) in &mut players {
+        if keys.any_pressed([KeyCode::KeyD, KeyCode::ArrowRight]) {
+            player.is_playing = false;
+            playhead.advance(timeline, time.delta());
+        }
 
-            if keys.any_pressed([KeyCode::KeyA, KeyCode::ArrowLeft]) {
-                player.set_playing(false);
-                timeline.rewind_time(time.delta());
-            }
+        if keys.any_pressed([KeyCode::KeyA, KeyCode::ArrowLeft]) {
+            player.is_playing = false;
+            playhead.rewind(timeline, time.delta());
+        }
 
-            if keys.just_pressed(KeyCode::Space) {
-                if keys.pressed(KeyCode::ShiftLeft) {
-                    player.set_time_scale(-1.0);
-                } else {
-                    player.set_time_scale(1.0);
-                }
-                player.set_playing(true);
-            }
+        if keys.just_pressed(KeyCode::Space) {
+            let is_back = keys.pressed(KeyCode::ShiftLeft);
+            player.speed = if is_back { -1.0 } else { 1.0 };
+            player.is_playing = true;
+        }
 
-            if keys.just_pressed(KeyCode::Escape) {
-                player.set_playing(false);
-            }
+        if keys.just_pressed(KeyCode::Escape) {
+            player.is_playing = false;
         }
     }
-
-    Ok(())
 }

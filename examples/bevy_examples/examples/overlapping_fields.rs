@@ -2,18 +2,15 @@
 //! (`translation` and `translation.x`).
 //!
 //! - top cube: the two actions are chained, so they never overlap in
-//!   time. Baking composes them: `translation.x` starts from the `x`
+//!   time. `translation.x` starts from the `x`
 //!   that `translation` left, so the motion is continuous.
-//! - bottom cube: the `translation.x` action overlaps `translation`
-//!   in time. At compile the `translation` clip is dropped entirely,
-//!   so the cube only does the x-slide and never rises.
-
-use core::time::Duration;
+//! - bottom cube: the `translation.x` action starts while
+//!   `translation` still runs. It takes `x` over from where it is, at
+//!   the speed it has, and the cube goes on rising.
 
 use bevy::color::palettes::tailwind;
 use bevy::prelude::*;
 use bevy_examples::timeline_movement;
-use bevy_motiongfx::BevyMotionGfxPlugin;
 use bevy_motiongfx::prelude::*;
 
 const START: Vec3 = Vec3::new(-6.0, 0.0, 0.0);
@@ -51,8 +48,8 @@ fn setup(mut commands: Commands) {
 
     commands.spawn((
         Text::new(
-            "top: chained translation then translation.x, baking composes them (continuous)\n\
-             bottom: overlapping translation.x removed the translation clip at compile\n\
+            "top: translation, then translation.x goes on from it\n\
+             bottom: translation.x takes over x while translation runs\n\
              space = play,  A/Left | D/Right = scrub",
         ),
         Node {
@@ -86,7 +83,6 @@ fn spawn_cube(
 
 fn spawn_timeline(
     mut commands: Commands,
-    mut motiongfx: ResMut<MotionGfxManager>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
@@ -105,60 +101,59 @@ fn spawn_timeline(
         tailwind::ROSE_300,
     );
 
-    let mut b = motiongfx.create_builder();
     let ease = ease::cubic::ease_in_out;
 
     // Top: chained, so no time overlap. `translation` lifts the cube,
     // then `translation.x` continues x from the composed position.
     let compose_track = [
-        b.act(compose, path!(Transform.translation), |_| {
-            START + Vec3::new(3.0, 6.0, 0.0)
-        })
+        act(
+            compose,
+            path!(Transform.translation),
+            to(START + Vec3::new(3.0, 6.0, 0.0)),
+        )
         .with_ease(ease)
         .play(s(2)),
-        b.act(compose, path!(Transform.translation.x), |_| {
-            START.x + 10.0
-        })
+        act(
+            compose,
+            path!(Transform.translation.x),
+            to(START.x + 10.0),
+        )
         .with_ease(ease)
         .play(s(2)),
     ]
     .ord_chain();
 
-    // Bottom: `translation.x` starts one second in, overlapping
-    // `translation`. The `translation` clip is removed at compile.
+    // Bottom: `translation.x` starts one second in, while
+    // `translation` runs, and takes over `x` alone.
     let conflict_track = [
-        b.act(conflict, path!(Transform.translation), |_| {
-            START + Vec3::new(3.0, 6.0, 0.0)
-        })
+        act(
+            conflict,
+            path!(Transform.translation),
+            to(START + Vec3::new(3.0, 6.0, 0.0)),
+        )
         .with_ease(ease)
         .play(s(4)),
-        b.act(conflict, path!(Transform.translation.x), |_| {
-            START.x + 10.0
-        })
+        act(
+            conflict,
+            path!(Transform.translation.x),
+            to(START.x + 10.0),
+        )
         .with_ease(ease)
         .play(s(3)),
     ]
     .ord_flow(s(1));
 
-    let track = [compose_track, conflict_track].ord_all().compile();
-    let timeline = b.compile(track);
+    let track = [compose_track, conflict_track].ord_all();
 
-    commands.spawn((
-        motiongfx.add_timeline(timeline),
-        RealtimePlayer::new().with_playing(true),
-    ));
+    commands.spawn(BevyTimeline::new(track));
 }
 
 fn loop_timeline(
-    mut motiongfx: ResMut<MotionGfxManager>,
-    q_timelines: Query<&TimelineId>,
+    mut players: Query<(&BevyTimeline, &mut BevyPlayhead)>,
 ) {
-    for id in &q_timelines {
-        if let Some(timeline) = motiongfx.get_timeline_mut(id)
-            && timeline.is_complete()
-        {
-            timeline.set_target_track(0);
-            timeline.set_target_time(Duration::ZERO);
+    for (timeline, mut playhead) in &mut players {
+        if playhead.is_at_end(timeline) {
+            playhead.seek(s(0));
         }
     }
 }

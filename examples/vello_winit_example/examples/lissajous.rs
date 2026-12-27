@@ -88,12 +88,10 @@ fn curve_id(c: usize, r: usize) -> usize {
 }
 
 struct LissajousTableDemo {
-    registry: Registry,
+    playhead: Playhead,
     world: TableWorld,
     start: Instant,
     timeline: Timeline<TableWorld>,
-    grid_duration: Duration,
-    curve_duration: Duration,
     window_size: kurbo::Size,
 }
 
@@ -102,7 +100,6 @@ impl LissajousTableDemo {
         let table_w = (N_X + 1) as f64 * CELL_W;
         let table_h = (N_Y + 1) as f64 * CELL_H;
 
-        let mut registry = Registry::new();
         let mut world = TableWorld {
             grid_lines: Vec::new(),
             curves: (0..N_X * N_Y)
@@ -162,19 +159,17 @@ impl LissajousTableDemo {
             horiz_entries.push((id, kurbo::Point::new(table_w, y)));
         }
 
-        let mut b = registry.create_builder::<TableWorld>();
-
-        // Track 0: one column + one row draw in simultaneously per step.
+        // Section 0: one column + one row draw in simultaneously per step.
         let n_steps = vert_entries.len().max(horiz_entries.len());
         let mut pair_tracks = Vec::with_capacity(n_steps);
         for i in 0..n_steps {
             let v = vert_entries.get(i).map(|&(id, p1)| {
-                b.act(id, path!(GridLine.line.p1), move |_| p1)
+                act(id, path!(GridLine.line.p1), to(p1))
                     .with_ease(ease::cubic::ease_in_out)
                     .play(cs(60))
             });
             let h = horiz_entries.get(i).map(|&(id, p1)| {
-                b.act(id, path!(GridLine.line.p1), move |_| p1)
+                act(id, path!(GridLine.line.p1), to(p1))
                     .with_ease(ease::cubic::ease_in_out)
                     .play(cs(60))
             });
@@ -185,10 +180,9 @@ impl LissajousTableDemo {
                 (None, None) => unreachable!(),
             });
         }
-        let grid_track =
-            pair_tracks.into_iter().ord_flow(cs(5)).compile();
+        let grid_track = pair_tracks.into_iter().ord_flow(cs(5));
 
-        // Track 1: curves draw in and out, looped by the caller.
+        // Section 1: curves draw in and out, looped by the caller.
         let max_diag = N_X + N_Y;
         let curve_track = (2..=max_diag)
             .map(|d| {
@@ -199,22 +193,20 @@ impl LissajousTableDemo {
                             return None;
                         }
                         let id = curve_id(c, r);
-                        let draw_in = b
-                            .act(
-                                id,
-                                path!(CurveState.tracer.t_end),
-                                |_| 1.0f32,
-                            )
-                            .with_ease(ease::cubic::ease_in_out)
-                            .play(DRAW_DUR);
-                        let draw_out = b
-                            .act(
-                                id,
-                                path!(CurveState.tracer.t_start),
-                                |_| 1.0f32,
-                            )
-                            .with_ease(ease::cubic::ease_in_out)
-                            .play(DRAW_DUR);
+                        let draw_in = act(
+                            id,
+                            path!(CurveState.tracer.t_end),
+                            to(1.0),
+                        )
+                        .with_ease(ease::cubic::ease_in_out)
+                        .play(DRAW_DUR);
+                        let draw_out = act(
+                            id,
+                            path!(CurveState.tracer.t_start),
+                            to(1.0),
+                        )
+                        .with_ease(ease::cubic::ease_in_out)
+                        .play(DRAW_DUR);
                         Some(
                             [draw_in, draw_out]
                                 .ord_flow(DRAW_DUR + HOLD_DUR),
@@ -222,21 +214,16 @@ impl LissajousTableDemo {
                     })
                     .ord_all()
             })
-            .ord_flow(STAGGER)
-            .compile();
-        let mut timeline =
-            b.compile(TrackList(nonempty![grid_track, curve_track]));
-        timeline.bake_actions(&registry, &world);
-        let grid_duration = timeline.tracks()[0].duration();
-        let curve_duration = timeline.tracks()[1].duration();
+            .ord_flow(STAGGER);
 
         Self {
-            registry,
+            playhead: Playhead::new(),
             world,
             start: Instant::now(),
-            timeline,
-            grid_duration,
-            curve_duration,
+            timeline: Timeline::from_sections([
+                grid_track,
+                curve_track,
+            ]),
             window_size: kurbo::Size::new(
                 (N_X + 1) as f64 * CELL_W,
                 (N_Y + 1) as f64 * CELL_H,
@@ -265,22 +252,18 @@ impl VelloDemo for LissajousTableDemo {
     ) {
         let elapsed = self.start.elapsed();
 
-        // Track 0 plays once; once done we lock to track 1 and loop it.
-        if elapsed < self.grid_duration {
-            self.timeline.set_target_track(0);
-            self.timeline.set_target_time(elapsed);
+        // The grid is drawn once, then the curves over and over.
+        let (curves, end) = self.timeline.section(1);
+        let time = if elapsed < curves {
+            elapsed
         } else {
             // `Duration` has no `Rem`, so wrap through nanoseconds.
-            let into_loop = (elapsed - self.grid_duration).as_nanos();
-            let period = self.curve_duration.as_nanos().max(1);
-
-            self.timeline.set_target_track(1);
-            self.timeline
-                .set_target_time(ns((into_loop % period) as u64));
-        }
-        self.timeline.queue_actions();
+            let period = (end - curves).as_nanos().max(1);
+            let rest = (elapsed - curves).as_nanos() % period;
+            curves + ns(rest as u64)
+        };
         self.timeline
-            .sample_queued_actions(&self.registry, &mut self.world);
+            .apply(self.playhead.seek(time), &mut self.world);
 
         // Centre the table in the window.
         let table_w = (N_X + 1) as f64 * CELL_W;
