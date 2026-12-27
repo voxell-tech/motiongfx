@@ -2888,18 +2888,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "educe"
-version = "0.8.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1ebdb1f8f8d2815bbe7b369a7da10343c82026a4503b68bd1279ba557611e96d"
-dependencies = [
- "enum-ordinalize",
- "proc-macro2",
- "quote",
- "syn 3.0.9",
-]
-
-[[package]]
 name = "either"
 version = "1.19.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3622,8 +3610,6 @@ dependencies = [
  "allocator-api2",
  "equivalent",
  "foldhash 0.2.0",
- "serde",
- "serde_core",
 ]
 
 [[package]]
@@ -4707,14 +4693,10 @@ dependencies = [
 name = "motiongfx_scene"
 version = "0.5.0"
 dependencies = [
- "educe",
  "hashbrown 0.17.1",
  "motiongfx",
- "ron",
  "serde",
  "serde_json",
- "typarena",
- "uuid",
 ]
 
 [[package]]
@@ -6586,12 +6568,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "sparse_map"
-version = "0.3.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "04e14c49a89ad051b56b5d28a99fac4d3e3cce3957d09c8d5a29afeb3d0e45e0"
-
-[[package]]
 name = "spin"
 version = "0.9.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7200,17 +7176,6 @@ name = "twox-hash"
 version = "2.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "86a801b3cea342a06d468c8710662aa29e5e05e4f5c0d62f00bbb7f2ad7941c2"
-
-[[package]]
-name = "typarena"
-version = "0.1.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "342613123370309e6e5852d54c0ef20b0edc104b96bd972f9c8d014c85062eda"
-dependencies = [
- "hashbrown 0.16.1",
- "indexmap",
- "sparse_map",
-]
 
 [[package]]
 name = "typed-arena"

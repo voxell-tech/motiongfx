@@ -1,440 +1,209 @@
-//! The reconstruction boundary: maps scene names to typed runtime
-//! closures. Filled by the backend at startup; see [`SceneRegistry`].
-
-use core::marker::PhantomData;
+//! The fields a scene can name, and what they are in the code.
 
 use alloc::boxed::Box;
+use alloc::collections::BTreeMap;
+use alloc::string::String;
 
-use educe::Educe;
-use hashbrown::HashMap;
-use motiongfx::field_path::field::UntypedField;
 use motiongfx::prelude::*;
-use motiongfx::subject::SubjectId;
-use typarena::type_table::TypeTable;
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use serde_json::Value;
 
-use crate::backend::{IntoSubjectId, SceneBackend};
-use crate::block::ActionCmd;
-use crate::error::CompileError;
-use crate::refs::{FieldRef, TypeName};
-use crate::scene::FieldSeed;
-use crate::value::ValueColumn;
+use crate::motions::Motions;
+use crate::names::SubjectName;
+use crate::node::{Node, RepeatSpec, closest};
 
-/// Resolves one `S`/`T`-typed field into a [`TrackFragment`]. Action
-/// lookup (by `T` alone; see [`SceneRegistry::build_action`]) doesn't
-/// need `S`, so it isn't part of this trait's dispatch.
-trait FieldResolver<B: SceneBackend> {
-    fn build(
-        &self,
-        cmd: &ActionCmd<B>,
-        registry: &SceneRegistry<B>,
-        values: &B::ValuePool,
-        builder: &mut TimelineBuilder<'_, B::World>,
-    ) -> Result<TrackFragment, CompileError<B>>;
-
-    /// Writes one [`FieldSeed`] into `world`, reusing the same
-    /// name-to-type resolution [`Self::build`] does but assigning
-    /// through the lens instead of building an action.
-    fn seed(
-        &self,
-        subject: B::Id,
-        state: &FieldSeed<B>,
-        registry: &SceneRegistry<B>,
-        values: &B::ValuePool,
-        world: &mut B::World,
-    ) -> Result<(), CompileError<B>>;
+/// How a field moves.
+pub struct Field<S, T> {
+    path: Path<S, T>,
+    interp: InterpFn<T>,
+    by: Option<fn(&T, &T) -> T>,
 }
 
-#[derive(Educe)]
-#[educe(Default(bound(false)))]
-struct ConcreteFieldResolver<B, S, T, I> {
-    #[expect(clippy::type_complexity)]
-    _marker: PhantomData<fn() -> (B, S, T, I)>,
-}
-
-impl<B, S, T, I> FieldResolver<B>
-    for ConcreteFieldResolver<B, S, T, I>
-where
-    B: SceneBackend,
-    B::Id: IntoSubjectId<I>,
-    B::World: SubjectSource<I, S>,
-    B::ValuePool: ValueColumn<B::ValueId, T>,
-    I: SubjectId,
-    S: Clone + ThreadSafe,
-    T: ThreadSafe + Clone,
-{
-    fn build(
-        &self,
-        cmd: &ActionCmd<B>,
-        registry: &SceneRegistry<B>,
-        values: &B::ValuePool,
-        builder: &mut TimelineBuilder<'_, B::World>,
-    ) -> Result<TrackFragment, CompileError<B>> {
-        let untyped_field = registry.resolve_field(&cmd.field)?;
-
-        // Verify type match and get the typed lens.
-        let lens = builder
-            .registry()
-            .lens
-            .get::<S, T>(&untyped_field)
-            .ok_or_else(|| CompileError::TypeMismatch {
-                type_name: core::any::type_name::<T>(),
-                field: cmd.field.clone(),
-            })?;
-
-        // Reconstruct the typed Field and Path.
-        let field =
-            untyped_field.typed::<S, T>().ok_or_else(|| {
-                CompileError::TypeMismatch {
-                    type_name: core::any::type_name::<T>(),
-                    field: cmd.field.clone(),
-                }
-            })?;
-
-        let path = Path::new(field, lens);
-
-        // Pulled from the pool *before* op resolution: by the time
-        // `build_action` runs, `T` is already concrete, so the op
-        // builder closure never needs to extract it from an opaque
-        // value itself (there is no opaque value - see `crate::value`).
-        let value = values
-            .get(cmd.value)
-            .ok_or(CompileError::UnknownValue(cmd.value))?;
-        let action = registry.build_action::<T>(cmd.op, value)?;
-
-        // Only known here, where `T` is concrete: pull the named interp
-        // out of the type-erased map, or fall back to step.
-        let interp_fn = registry.resolve_interp::<T>(&cmd.interp)?;
-        let ease = registry.resolve_ease(&cmd.ease);
-
-        let key = cmd.subject.into_subject_id().ok_or_else(|| {
-            CompileError::UnknownSubjectKind(cmd.field.clone())
-        })?;
-        let mut tb = builder
-            .act_builder(key, path, action)
-            .with_interp(interp_fn);
-
-        if let Some(ease) = ease {
-            tb = tb.with_ease(ease);
-        }
-
-        Ok(tb.play(cmd.duration))
+impl<S, T> Field<S, T> {
+    /// One that goes through what is in between.
+    pub fn new<M>(path: Path<S, T>) -> Self
+    where
+        T: Interpolation<M>,
+    {
+        Self::with(path, T::interp)
     }
 
-    fn seed(
-        &self,
-        subject: B::Id,
-        state: &FieldSeed<B>,
-        registry: &SceneRegistry<B>,
-        values: &B::ValuePool,
-        world: &mut B::World,
-    ) -> Result<(), CompileError<B>> {
-        let path = registry
-            .fields
-            .get::<Path<S, T>>(&state.field)
-            .ok_or_else(|| CompileError::TypeMismatch {
-                type_name: core::any::type_name::<T>(),
-                field: state.field.clone(),
-            })?;
-        let lens = path.lens;
-
-        let value: T = values
-            .get(state.value)
-            .ok_or(CompileError::UnknownValue(state.value))?
-            .clone();
-
-        let key = subject.into_subject_id().ok_or_else(|| {
-            CompileError::UnknownSubjectKind(state.field.clone())
-        })?;
-
-        world
-            .apply_source(key, |source: &mut S| {
-                *lens.get_mut(source) = value;
-            })
-            .ok_or(CompileError::UnknownSubject(subject))
+    /// One that has nothing in between: it changes at the end of an
+    /// act.
+    pub fn step(path: Path<S, T>) -> Self
+    where
+        T: Clone,
+    {
+        Self::with(path, |first, last, t| {
+            if t < 1.0 { first.clone() } else { last.clone() }
+        })
     }
-}
 
-type BuildAction<T> =
-    Box<dyn Fn(&T) -> Box<dyn Action<T>> + Send + Sync>;
-
-type FieldResolverBox<B> = Box<dyn FieldResolver<B> + Send + Sync>;
-
-type FieldRegistrar =
-    fn(&mut Registry, &TypeTable<FieldRef>, &FieldRef);
-
-fn register_field_lens<B, S, T, I>(
-    runtime: &mut Registry,
-    fields: &TypeTable<FieldRef>,
-    field_ref: &FieldRef,
-) where
-    B: SceneBackend,
-    B::World: SubjectSource<I, S>,
-    I: SubjectId,
-    S: Clone + ThreadSafe,
-    T: ThreadSafe + Clone,
-{
-    if let Some(path) = fields.get::<Path<S, T>>(field_ref) {
-        runtime.register::<B::World, I, S, T>(Path::new(
-            path.field, path.lens,
-        ));
-    }
-}
-
-/// The bridge between scene names and runtime closures.
-///
-/// `B` bundles the backend's chosen types; see [`SceneBackend`]. Fill
-/// via [`Self::register_field`], [`Self::register_op`], and
-/// optionally [`Self::register_ease`]/[`Self::register_interp`].
-pub struct SceneRegistry<B: SceneBackend> {
-    /// Columns are [`UntypedField`], [`FieldResolverBox`],
-    /// [`Path`], and [`FieldRegistrar`].
-    fields: TypeTable<FieldRef>,
-    action_resolvers: TypeTable<B::OpId>,
-    eases: HashMap<B::EaseId, EaseFn>,
-    interps: TypeTable<B::InterpId>,
-}
-
-impl<B: SceneBackend> SceneRegistry<B> {
-    /// Creates an empty registry.
-    pub fn new() -> Self {
+    pub fn with(path: Path<S, T>, interp: InterpFn<T>) -> Self {
         Self {
-            fields: TypeTable::new(),
-            action_resolvers: TypeTable::new(),
-            eases: HashMap::new(),
-            interps: TypeTable::new(),
+            path,
+            interp,
+            by: None,
         }
     }
 
-    /// Registers a field mapping whose subject id doubles directly as
-    /// its `SubjectSource` key - the common case for a backend with a
-    /// single, uniform subject id.
-    pub fn register_field<S, T>(
-        &mut self,
-        type_name: TypeName,
-        path: Path<S, T>,
-    ) -> &mut Self
-    where
-        B::World: SubjectSource<B::Id, S>,
-        B::ValuePool: ValueColumn<B::ValueId, T>,
-        S: Clone + ThreadSafe,
-        T: ThreadSafe + Clone,
-    {
-        self.register_field_with_key::<S, T, B::Id>(type_name, path)
-    }
-
-    /// Registers a field mapping, resolving the subject id into
-    /// whatever key `I` this field's `SubjectSource` impl actually
-    /// wants via [`IntoSubjectId`] - for backends addressing more than
-    /// one kind of subject (see [`SceneBackend::Id`]).
-    pub fn register_field_with_key<S, T, I>(
-        &mut self,
-        type_name: TypeName,
-        path: Path<S, T>,
-    ) -> &mut Self
-    where
-        B::Id: IntoSubjectId<I>,
-        B::World: SubjectSource<I, S>,
-        B::ValuePool: ValueColumn<B::ValueId, T>,
-        I: SubjectId,
-        S: Clone + ThreadSafe,
-        T: ThreadSafe + Clone,
-    {
-        let field_ref =
-            FieldRef::new(type_name, path.field.field_path());
-        let untyped = path.field.untyped();
-        self.fields
-            .insert::<UntypedField>(field_ref.clone(), untyped);
-        self.fields.insert::<FieldResolverBox<B>>(
-            field_ref.clone(),
-            Box::new(ConcreteFieldResolver::<B, S, T, I>::default()),
-        );
-
-        self.fields.insert::<Path<S, T>>(field_ref.clone(), path);
-        self.fields.insert::<FieldRegistrar>(
-            field_ref,
-            register_field_lens::<B, S, T, I>,
-        );
+    /// Lets acts change it `by` something: `by` is given what it is
+    /// and what is in the scene.
+    pub fn with_by(mut self, by: fn(&T, &T) -> T) -> Self {
+        self.by = Some(by);
         self
     }
 
-    /// Installs every registered field's lens into the runtime
-    /// [`Registry`].
-    pub(crate) fn install_lenses(
-        &self,
-        runtime_registry: &mut Registry,
-    ) {
-        for (field_ref, registrar) in
-            self.fields.iter::<FieldRegistrar>()
-        {
-            registrar(runtime_registry, &self.fields, field_ref);
-        }
-    }
-
-    /// Registers an op by name for a value type `T`.
-    pub fn register_op<T, F>(
-        &mut self,
-        op: B::OpId,
-        build_action: F,
-    ) -> &mut Self
+    /// Lets acts change it `by` something, which is added.
+    pub fn additive(self) -> Self
     where
-        T: ThreadSafe + Clone,
-        F: Fn(&T) -> Box<dyn Action<T>> + ThreadSafe,
+        T: Clone + core::ops::Add<Output = T>,
     {
-        let build_action: BuildAction<T> = Box::new(build_action);
-        self.action_resolvers
-            .insert::<BuildAction<T>>(op, build_action);
-        self
-    }
-
-    /// Registers an easing function by name.
-    pub fn register_ease(
-        &mut self,
-        name: B::EaseId,
-        ease: EaseFn,
-    ) -> &mut Self {
-        self.eases.insert(name, ease);
-        self
-    }
-
-    /// Registers a batch of easing functions by name.
-    pub fn register_eases(
-        &mut self,
-        eases: &[(B::EaseId, EaseFn)],
-    ) -> &mut Self {
-        for &(name, ease) in eases {
-            self.register_ease(name, ease);
-        }
-        self
-    }
-
-    /// Registers an interpolation function by name.
-    pub fn register_interp<T>(
-        &mut self,
-        name: B::InterpId,
-        interp: InterpFn<T>,
-    ) -> &mut Self
-    where
-        T: 'static,
-    {
-        self.interps.insert::<InterpFn<T>>(name, interp);
-        self
-    }
-
-    /// Whether `field` resolves: an [`ActionCmd`] or [`FieldSeed`]
-    /// naming it will not raise [`CompileError::UnknownField`].
-    pub fn is_field_registered(&self, field: &FieldRef) -> bool {
-        self.fields.contains::<UntypedField>(field)
-    }
-
-    /// Every registered [`FieldRef`], in arbitrary order.
-    pub fn registered_fields(
-        &self,
-    ) -> impl Iterator<Item = &FieldRef> {
-        self.fields
-            .iter::<UntypedField>()
-            .map(|(field_ref, _)| field_ref)
-    }
-
-    pub(crate) fn resolve_field(
-        &self,
-        field_ref: &FieldRef,
-    ) -> Result<UntypedField, CompileError<B>> {
-        self.fields
-            .get::<UntypedField>(field_ref)
-            .copied()
-            .ok_or_else(|| {
-                CompileError::UnknownField(field_ref.clone())
-            })
-    }
-
-    pub(crate) fn resolve_ease(
-        &self,
-        ease: &Option<B::EaseId>,
-    ) -> Option<EaseFn> {
-        ease.as_ref().and_then(|name| self.eases.get(name).copied())
-    }
-
-    /// `None` falls back to step interpolation; an unregistered
-    /// `Some(name)` is [`CompileError::UnknownInterp`].
-    pub(crate) fn resolve_interp<T>(
-        &self,
-        interp: &Option<B::InterpId>,
-    ) -> Result<InterpFn<T>, CompileError<B>>
-    where
-        T: Clone + 'static,
-    {
-        match interp {
-            None => Ok(
-                |a: &T, b: &T, t: f32| {
-                    if t < 1.0 { a.clone() } else { b.clone() }
-                },
-            ),
-            Some(name) => self
-                .interps
-                .get::<InterpFn<T>>(name)
-                .copied()
-                .ok_or(CompileError::UnknownInterp(*name)),
-        }
-    }
-
-    /// Builds the action for `op` under a concrete `T`, or
-    /// [`CompileError::UnknownOp`] if `op` isn't registered for this `T`.
-    pub(crate) fn build_action<T>(
-        &self,
-        op: B::OpId,
-        value: &T,
-    ) -> Result<Box<dyn Action<T>>, CompileError<B>>
-    where
-        T: 'static,
-    {
-        self.action_resolvers
-            .get::<BuildAction<T>>(&op)
-            .map(|build_action| build_action(value))
-            .ok_or_else(|| {
-                CompileError::UnknownOp(
-                    core::any::type_name::<T>(),
-                    op,
-                )
-            })
-    }
-
-    pub(crate) fn resolve_op(
-        &self,
-        cmd: &ActionCmd<B>,
-        values: &B::ValuePool,
-        builder: &mut TimelineBuilder<'_, B::World>,
-    ) -> Result<TrackFragment, CompileError<B>> {
-        let resolver = self
-            .fields
-            .get::<FieldResolverBox<B>>(&cmd.field)
-            .ok_or_else(|| {
-                CompileError::UnknownField(cmd.field.clone())
-            })?;
-
-        resolver.build(cmd, self, values, builder)
-    }
-
-    /// Writes one [`FieldSeed`]'s value into `world`.
-    pub(crate) fn seed_field(
-        &self,
-        subject: B::Id,
-        state: &FieldSeed<B>,
-        values: &B::ValuePool,
-        world: &mut B::World,
-    ) -> Result<(), CompileError<B>> {
-        let resolver = self
-            .fields
-            .get::<FieldResolverBox<B>>(&state.field)
-            .ok_or_else(|| {
-                CompileError::UnknownField(state.field.clone())
-            })?;
-
-        resolver.seed(subject, state, self, values, world)
+        self.with_by(|first, by| first.clone() + by.clone())
     }
 }
 
-impl<B: SceneBackend> Default for SceneRegistry<B> {
+type MakeFn<W> = dyn Fn(&Node, Motion) -> Result<Fragment<W>, String>
+    + Send
+    + Sync;
+type ReadFn<W> = dyn Fn(&mut Timeline<W>, &SubjectName, Moment) -> Option<Value>
+    + Send
+    + Sync;
+
+/// A [`Field`], whatever its types.
+struct Entry<W> {
+    make: Box<MakeFn<W>>,
+    read: Box<ReadFn<W>>,
+}
+
+/// What the names in a scene mean: the fields that can move and the
+/// [`Motions`]. An app fills it once.
+pub struct SceneRegistry<W> {
+    fields: BTreeMap<String, Entry<W>>,
+    pub motions: Motions,
+}
+
+impl<W> Default for SceneRegistry<W> {
     fn default() -> Self {
-        Self::new()
+        Self {
+            fields: BTreeMap::new(),
+            motions: Motions::default(),
+        }
+    }
+}
+
+impl<W: 'static> SceneRegistry<W> {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Lets scenes move `field` by calling it `name`. Its values are
+    /// in the scene as `T` is in a file.
+    pub fn add_field<S, T>(
+        &mut self,
+        name: impl Into<String>,
+        field: Field<S, T>,
+    ) -> &mut Self
+    where
+        W: SubjectSource<SubjectName, S>,
+        S: Clone + ThreadSafe,
+        T: Clone + Serialize + DeserializeOwned + ThreadSafe,
+    {
+        let Field { path, interp, by } = field;
+        let entry = Entry {
+            make: Box::new(move |node, motion| {
+                make(path, interp, by, node, motion)
+            }),
+            read: Box::new(move |timeline, subject, at| {
+                let source: S = timeline.source_at(subject, at)?;
+                serde_json::to_value(path.lens.get_ref(&source)).ok()
+            }),
+        };
+        self.fields.insert(name.into(), entry);
+        self
+    }
+
+    /// The names of the fields.
+    pub fn fields(&self) -> impl Iterator<Item = &str> {
+        self.fields.keys().map(|name| &**name)
+    }
+
+    fn entry(&self, name: &str) -> Result<&Entry<W>, String> {
+        self.fields.get(name).ok_or_else(|| {
+            let hint = closest(name, self.fields());
+            alloc::format!("there is no field `{name}`{hint}")
+        })
+    }
+
+    /// The fragment of a [`Kind::Act`](crate::node::Kind::Act), or why
+    /// there is none.
+    pub(crate) fn fragment(
+        &self,
+        node: &Node,
+    ) -> Result<Fragment<W>, String> {
+        let name = node.field.as_deref().unwrap_or_default();
+        let motion = self.motions.find(node.motion.as_ref())?;
+        (self.entry(name)?.make)(node, motion)
+    }
+
+    /// What `timeline` makes of a field at `at`, `None` for what it
+    /// does not move.
+    pub(crate) fn value_at(
+        &self,
+        timeline: &mut Timeline<W>,
+        subject: &SubjectName,
+        field: &str,
+        at: Moment,
+    ) -> Option<Value> {
+        let entry = self.fields.get(field)?;
+        (entry.read)(timeline, subject, at)
+    }
+}
+
+fn make<W, S, T>(
+    path: Path<S, T>,
+    interp: InterpFn<T>,
+    by: Option<fn(&T, &T) -> T>,
+    node: &Node,
+    motion: Motion,
+) -> Result<Fragment<W>, String>
+where
+    W: SubjectSource<SubjectName, S> + 'static,
+    S: Clone + ThreadSafe,
+    T: Clone + DeserializeOwned + ThreadSafe,
+{
+    let field = node.field.as_deref().unwrap_or_default();
+    let subject = node.subject.clone().unwrap_or_else(|| "".into());
+    let parse = |value: &Value| {
+        T::deserialize(value).map_err(|error| {
+            alloc::format!(
+                "{value} is not a value of {field}: {error}"
+            )
+        })
+    };
+    let mut repeat = match node.repeat {
+        Some(RepeatSpec::Times(times)) => Repeat::times(times),
+        Some(RepeatSpec::Word(_)) => Repeat::forever(),
+        None => Repeat::ONCE,
+    };
+    repeat.is_alternating = node.alternate;
+    match (&node.to, &node.by, by) {
+        (Some(value), ..) => {
+            Ok(act_with(subject, path, to(parse(value)?), interp)
+                .with_repeat(repeat)
+                .with_motion(motion))
+        }
+        (None, Some(value), Some(add)) => {
+            let value = parse(value)?;
+            let action = move |first: &T| add(first, &value);
+            Ok(act_with(subject, path, action, interp)
+                .with_repeat(repeat)
+                .with_motion(motion))
+        }
+        (None, Some(_), None) => Err(alloc::format!(
+            "{field} cannot change `by` something: say what it goes `to`"
+        )),
+        (None, None, _) => Err("it has neither `to` nor `by`".into()),
     }
 }

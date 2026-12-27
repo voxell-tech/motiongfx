@@ -1,0 +1,241 @@
+//! Reading a scene and playing it.
+
+use motiongfx::prelude::*;
+use motiongfx_scene::motions::Motions;
+use motiongfx_scene::prelude::*;
+use serde_json::json;
+
+mod common;
+use common::{World, registry, scene, world_at};
+
+#[test]
+fn a_scene_as_one_writes_it_plays() {
+    let scene = scene(json!({
+        "stage": { "title": { "opacity": 0, "at": [0, 100] } },
+        "nodes": {
+            "intro": { "kind": "chain" },
+            "title-in": {
+                "in": "intro", "order": "a", "kind": "act",
+                "subject": "title", "field": "opacity", "to": 1
+            },
+            "title-up": {
+                "in": "intro", "order": "b", "kind": "act",
+                "subject": "title", "field": "at", "by": [0, -100],
+                "motion": { "secs": 1, "ease": "linear" }
+            },
+            "say": {
+                "in": "intro", "order": "c", "kind": "act",
+                "subject": "title", "field": "text", "to": "Bye",
+                "delay": 0.5, "motion": { "secs": 0 }
+            }
+        }
+    }));
+    let timeline = SceneTimeline::<World>::new(&scene, &registry());
+    assert_eq!(timeline.problems(), []);
+    let faded_in = Spring::SMOOTH.duration();
+
+    let title = |time| world_at(&scene, time).0["title"].clone();
+    assert_eq!(
+        (title(s(0)).opacity, title(s(0)).at),
+        (0.0, [0., 100.])
+    );
+    assert_eq!(title(faded_in).opacity, 1.0);
+    assert_eq!(title(faded_in + ms(500)).at, [0.0, 50.0]);
+    assert_eq!(title(faded_in + ms(1400)).text, "Hello");
+    assert_eq!(title(faded_in + ms(1500)).text, "Bye");
+}
+
+#[test]
+fn a_field_can_be_asked_for_without_showing_it() {
+    let scene = scene(json!({ "nodes": { "in": {
+        "kind": "act", "subject": "logo", "field": "opacity", "to": 0,
+        "motion": { "secs": 2, "ease": "linear" }
+    } } }));
+    let registry = registry();
+    let mut timeline = SceneTimeline::new(&scene, &registry);
+    let world = World::new();
+    let mut value = |subject: &str, field| {
+        let subject = subject.into();
+        timeline.value_at(&subject, field, s(1), &world, &registry)
+    };
+    assert_eq!(value("logo", "opacity"), Some(json!(0.5)));
+    assert_eq!(value("logo", "text"), Some(json!("Hello")));
+    assert_eq!(value("title", "opacity"), None);
+}
+
+#[test]
+fn everything_has_its_time() {
+    let mut scene = Scene::default();
+    let act = |secs| {
+        Branch::act("title", "opacity").to(1).ease(secs, "linear")
+    };
+    let all = Branch::chain([
+        act(2.0).id("a"),
+        // Starts before `a` is done.
+        act(1.0).id("b").delay(-0.5),
+        Branch::stop().id("stop"),
+        Branch::flow(0.25, [act(1.0), act(1.0).id("c"), act(1.0)])
+            .id("flow"),
+        Branch::any([act(3.0).id("long"), act(0.5)]).id("any"),
+        Branch::pause(1.0).id("rest").name("logo goes here"),
+        Branch::all([
+            act(1.0).repeat(RepeatSpec::Times(3)),
+            act(1.0),
+        ])
+        .id("last")
+        .delay(-99.0),
+    ]);
+    let ids = &mut Ids::new(1);
+    scene.insert(None, None, all.id("root"), ids).unwrap();
+    let layout = Layout::new(&scene, &Motions::default());
+    assert_eq!(layout.problems, []);
+    let times = |id: &str| {
+        let node =
+            layout.nodes.iter().find(|n| &*n.id == id).unwrap();
+        (node.start.as_secs_f64(), node.end().as_secs_f64())
+    };
+    assert_eq!(times("a"), (0.0, 2.0));
+    assert_eq!(times("b"), (1.5, 2.5));
+    assert_eq!(times("stop"), (2.5, 2.5));
+    assert_eq!(times("flow"), (2.5, 4.0));
+    assert_eq!(times("c"), (2.75, 3.75));
+    assert_eq!(times("any"), (4.0, 4.5));
+    assert_eq!(times("long"), (4.0, 7.0));
+    assert_eq!(times("rest"), (4.5, 5.5));
+    // Never before what it is in.
+    assert_eq!(times("last"), (0.0, 3.0));
+    assert_eq!(times("root").1, 3.0);
+    let on = layout.at(ms(3000)).map(|node| &*node.id);
+    assert!(on.eq([
+        "flow",
+        &layout.nodes[5].id,
+        "c",
+        &layout.nodes[7].id
+    ]));
+
+    let timeline = SceneTimeline::new(&scene, &registry());
+    let stops = timeline.timeline().stops().collect::<Vec<_>>();
+    assert_eq!(stops, [ms(2500)]);
+}
+
+/// Whatever is in the file, all of it is still there when it is
+/// written again, and what is right plays.
+#[test]
+fn what_makes_no_sense_is_named_and_kept() {
+    let json = json!({
+        "stage": { "title": { "opacty": 0.5, "opacity": 0.5 } },
+        "nodes": {
+            "good": {
+                "kind": "act", "subject": "title", "field": "opacity",
+                "to": 0.0, "motion": { "secs": 1.0, "ease": "linear" }
+            },
+            "typo": { "kind": "act", "subject": "title",
+                "field": "opacity", "to": 1, "durration": 3 },
+            "time": { "kind": "pause", "secs": "long" },
+            "kind": { "kind": "chian" },
+            "none": {},
+            "both": { "kind": "act", "subject": "logo", "field": "at",
+                "to": [1.0, 1.0], "by": [2.0, 2.0] },
+            "value": { "kind": "act", "subject": "logo",
+                "field": "opacity", "to": "high" },
+            "curve": { "kind": "act", "subject": "logo",
+                "field": "opacity", "to": 1,
+                "motion": { "secs": 1.0, "ease": "cubic.easeinout" } },
+            "spring": { "kind": "act", "subject": "logo",
+                "field": "opacity", "to": 1, "motion": "linear" },
+            "by": { "kind": "act", "subject": "logo",
+                "field": "text", "by": "!" },
+            "field": { "kind": "chain", "to": 3 },
+            "lost": { "kind": "pause", "in": "gone" },
+            "under-lost": { "kind": "pause", "in": "lost" },
+            "x": { "kind": "chain", "in": "y" },
+            "y": { "kind": "chain", "in": "x" },
+            "under-x": { "kind": "pause", "in": "x" },
+            "in-act": { "kind": "pause", "in": "good" }
+        }
+    });
+    let scene = scene(json.clone());
+    let mut kept = serde_json::to_value(&scene).unwrap();
+    // Whole numbers are written as they came.
+    assert_eq!(kept["nodes"].take(), json["nodes"]);
+
+    let timeline = SceneTimeline::<World>::new(&scene, &registry());
+    let mut problems = timeline
+        .problems()
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>();
+    problems.sort();
+    let expected = [
+        "`both`: it has a `to` and a `by`: only `to` is used",
+        "`by`: text cannot change `by` something: say what it goes `to`",
+        "`curve`: there is no curve `cubic.easeinout`: did you mean \
+         `cubic.ease_in_out`?",
+        "`field`: `to` has no effect in a node of kind chain",
+        "`good`: only a chain, all, any or flow can have something in \
+         it: what is in this one is not played",
+        "`kind`: `kind` has to be one of chain, all, any, flow, act, \
+         pause and mark, and is \"chian\"",
+        "`lost`: it is in `gone`, which does not exist: it is not played",
+        "`none`: it has no `kind`, which is one of chain, all, any, \
+         flow, act, pause and mark",
+        "`spring`: the curve linear needs a time: \
+         {\"secs\": 1, \"ease\": \"linear\"}",
+        "`time`: `secs` has to be a number of seconds, and is \"long\"",
+        "`typo`: there is no `durration`: there are ",
+        "`value`: \"high\" is not a value of opacity: invalid type: \
+         string \"high\", expected f32",
+        "`x`: `x` is in `y` is in `x`: they are in each other and are \
+         not played",
+        "stage: title: there is no field `opacty`: did you mean \
+         `opacity`?",
+    ];
+    assert_eq!(problems.len(), expected.len(), "{problems:#?}");
+    for (problem, expected) in problems.iter().zip(expected) {
+        assert!(problem.starts_with(expected), "{problem}");
+    }
+    let title = |time| world_at(&scene, time).0["title"].opacity;
+    // `typo` plays too, and starts with the same `good`: it is later
+    // in the scene and has the field.
+    assert_eq!(title(s(0)), 0.5);
+    assert_eq!(title(s(2)), 1.0);
+}
+
+#[test]
+fn the_outline_says_what_happens() {
+    let mut scene = scene(json!({
+        "stage": { "title": { "opacity": 0 } },
+        "nodes": { "lost": { "kind": "pause", "in": "gone" } }
+    }));
+    let intro = Branch::chain([
+        Branch::act("title", "opacity")
+            .to(1)
+            .ease(0.5, "quad.ease_out")
+            .id("fade"),
+        Branch::act("title", "at")
+            .by([0, 9])
+            .motion("bouncy")
+            .repeat(RepeatSpec::FOREVER)
+            .alternate()
+            .delay(0.25)
+            .id("bob"),
+        Branch::mark("end").id("m"),
+    ]);
+    let ids = &mut Ids::new(1);
+    let intro = intro.id("intro").name("Intro");
+    scene.insert(None, None, intro, ids).unwrap();
+    let layout = Layout::new(&scene, &Motions::default());
+    let bob = 0.75 + Spring::BOUNCY.duration().as_secs_f64();
+    let expected = format!(
+        "stage title opacity = 0\n   \
+         0.00 -{bob:7.2}  chain `intro` \"Intro\"\n   \
+         0.00 -   0.50    act `fade`: title opacity to 1, \
+         {{\"secs\":0.5,\"ease\":\"quad.ease_out\"}}\n   \
+         0.75 -{bob:7.2}    act `bob`, +0.25 s: title at by [0,9], \
+         bouncy, forever, there and back\n\
+         {bob:7.2} -{bob:7.2}    mark `m` \"end\"\n\
+         ! `lost`: it is in `gone`, which does not exist: it is not \
+         played\n",
+    );
+    assert_eq!(layout.outline(&scene), expected);
+}

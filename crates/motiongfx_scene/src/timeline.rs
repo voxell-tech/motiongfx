@@ -1,0 +1,261 @@
+//! A timeline that plays a scene, and goes on playing it while the
+//! scene changes.
+
+use alloc::string::String;
+use alloc::vec::Vec;
+use core::time::Duration;
+
+use hashbrown::HashMap;
+use motiongfx::prelude::*;
+use serde_json::Value;
+
+use crate::layout::{Layout, Problem};
+use crate::names::{NodeId, SubjectName};
+use crate::node::{Kind, MotionSpec, Node, RepeatSpec};
+use crate::registry::SceneRegistry;
+use crate::scene::Scene;
+
+/// What a clip was made from.
+#[derive(Clone, PartialEq)]
+struct Made {
+    subject: Option<SubjectName>,
+    field: Option<String>,
+    to: Option<Value>,
+    by: Option<Value>,
+    repeat: Option<RepeatSpec>,
+    alternate: bool,
+}
+
+impl Made {
+    fn from_node(node: &Node) -> Self {
+        Self {
+            subject: node.subject.clone(),
+            field: node.field.clone(),
+            to: node.to.clone(),
+            by: node.by.clone(),
+            repeat: node.repeat,
+            alternate: node.alternate,
+        }
+    }
+}
+
+struct Bound {
+    clip: ClipId,
+    made: Made,
+    motion: Option<MotionSpec>,
+    start: Duration,
+    order: u64,
+    /// The last update that had it.
+    update: u64,
+}
+
+/// What makes a clip.
+#[derive(Clone, PartialEq, Eq, Hash)]
+enum Origin {
+    /// The value a field has before anything moves it is a clip too:
+    /// one at the very start that takes no time.
+    Stage(SubjectName, String),
+    Node(NodeId),
+}
+
+/// A [`Timeline`] that plays a [`Scene`].
+///
+/// [`Self::update`] brings it up to date with a scene that has
+/// changed. Only the clips of nodes that are different are touched, so
+/// it goes on playing where it is.
+pub struct SceneTimeline<W> {
+    timeline: Timeline<W>,
+    bound: HashMap<Origin, Bound>,
+    layout: Layout,
+    updates: u64,
+}
+
+impl<W: 'static> Default for SceneTimeline<W> {
+    fn default() -> Self {
+        Self {
+            timeline: Timeline::new(),
+            bound: HashMap::default(),
+            layout: Layout::default(),
+            updates: 0,
+        }
+    }
+}
+
+impl<W: 'static> SceneTimeline<W> {
+    pub fn new(scene: &Scene, registry: &SceneRegistry<W>) -> Self {
+        let mut timeline = Self::default();
+        timeline.update(scene, registry);
+        timeline
+    }
+
+    /// Plays what `scene` is now. What cannot be played is left out,
+    /// and is in [`Self::problems`].
+    pub fn update(
+        &mut self,
+        scene: &Scene,
+        registry: &SceneRegistry<W>,
+    ) {
+        self.updates += 1;
+        self.layout = Layout::new(scene, &registry.motions);
+        let mut problems = Vec::new();
+        let mut order = 0;
+        for (subject, fields) in &scene.stage {
+            for (field, value) in fields {
+                let mut node = Node::new(Kind::Act);
+                node.subject = Some(subject.clone());
+                node.field = Some(field.clone());
+                node.to = Some(value.clone());
+                node.motion = Some(MotionSpec::Ease {
+                    secs: 0.0,
+                    ease: None,
+                });
+                let origin =
+                    Origin::Stage(subject.clone(), field.clone());
+                let start = Duration::ZERO;
+                let result =
+                    self.bind(origin, &node, start, order, registry);
+                order += 1;
+                if let Err(what) = result {
+                    problems.push(Problem {
+                        node: None,
+                        what: alloc::format!("{subject}: {what}"),
+                    });
+                }
+            }
+        }
+        self.timeline.clear_markers();
+        for placed in core::mem::take(&mut self.layout.nodes) {
+            let node = &scene.nodes[&placed.id];
+            if node.kind == Some(Kind::Mark) {
+                self.timeline.add_marker(Marker {
+                    at: placed.start,
+                    name: node.name.clone(),
+                    is_stop: node.stop,
+                });
+            }
+            let is_act = node.kind == Some(Kind::Act)
+                && node.subject.is_some()
+                && node.field.is_some()
+                && (node.to.is_some() || node.by.is_some())
+                && registry
+                    .motions
+                    .find(node.motion.as_ref())
+                    .is_ok();
+            if is_act {
+                let origin = Origin::Node(placed.id.clone());
+                let start = placed.start;
+                let result =
+                    self.bind(origin, node, start, order, registry);
+                if let Err(what) = result {
+                    problems.push(Problem {
+                        node: Some(placed.id.clone()),
+                        what,
+                    });
+                }
+            }
+            order += 1;
+            self.layout.nodes.push(placed);
+        }
+        self.layout.problems.extend(problems);
+        let gone =
+            self.bound.extract_if(|_, b| b.update != self.updates);
+        for (_, bound) in gone {
+            self.timeline.remove(bound.clip);
+        }
+        self.timeline.set_least_duration(self.layout.duration);
+    }
+
+    /// Makes the clip of a node what the node says.
+    fn bind(
+        &mut self,
+        origin: Origin,
+        node: &Node,
+        start: Duration,
+        order: u64,
+        registry: &SceneRegistry<W>,
+    ) -> Result<(), String> {
+        let made = Made::from_node(node);
+        let timeline = &mut self.timeline;
+        if let Some(bound) = self.bound.get_mut(&origin)
+            && bound.made == made
+        {
+            let clip = bound.clip;
+            if bound.motion != node.motion {
+                let motion =
+                    registry.motions.find(node.motion.as_ref())?;
+                timeline.set_motion(clip, motion);
+                bound.motion = node.motion.clone();
+            }
+            if bound.start != start {
+                timeline.move_to(clip, start);
+                bound.start = start;
+            }
+            if bound.order != order {
+                timeline.set_order(clip, order);
+                bound.order = order;
+            }
+            bound.update = self.updates;
+            return Ok(());
+        }
+        let clips = timeline.insert(start, registry.fragment(node)?);
+        let Some(&clip) = clips.first() else {
+            return Ok(());
+        };
+        timeline.set_order(clip, order);
+        let old = self.bound.insert(
+            origin,
+            Bound {
+                clip,
+                made,
+                motion: node.motion.clone(),
+                start,
+                order,
+                update: self.updates,
+            },
+        );
+        if let Some(old) = old {
+            timeline.remove(old.clip);
+        }
+        Ok(())
+    }
+
+    pub fn timeline(&self) -> &Timeline<W> {
+        &self.timeline
+    }
+
+    /// When every node happens.
+    pub fn layout(&self) -> &Layout {
+        &self.layout
+    }
+
+    /// What of the scene is not played, and why.
+    pub fn problems(&self) -> &[Problem] {
+        &self.layout.problems
+    }
+
+    /// The clip of a [`Kind::Act`].
+    pub fn clip(&self, node: &NodeId) -> Option<ClipId> {
+        let bound = self.bound.get(&Origin::Node(node.clone()))?;
+        Some(bound.clip)
+    }
+
+    /// See [`Timeline::apply`].
+    pub fn apply(&mut self, playhead: &mut Playhead, world: &mut W) {
+        self.timeline.apply(playhead, world);
+    }
+
+    /// What a field is at `at`, without showing it: `None` for a
+    /// subject that nothing moves or that `world` does not have.
+    pub fn value_at(
+        &mut self,
+        subject: &SubjectName,
+        field: &str,
+        at: impl Into<Moment>,
+        world: &W,
+        registry: &SceneRegistry<W>,
+    ) -> Option<Value> {
+        let timeline = &mut self.timeline;
+        timeline.capture(world);
+        registry.value_at(timeline, subject, field, at.into())
+    }
+}

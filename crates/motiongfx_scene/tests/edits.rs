@@ -1,0 +1,349 @@
+//! Changing a scene: by one, by several at once, and back.
+
+use motiongfx::prelude::*;
+use motiongfx_scene::prelude::*;
+use serde_json::{Map, Value, json};
+
+mod common;
+use common::{World, registry};
+
+struct Random(u64);
+
+impl Random {
+    fn below(&mut self, end: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 % end as u64) as usize
+    }
+
+    fn pick<T: Clone>(&mut self, from: &[T]) -> Option<T> {
+        (!from.is_empty())
+            .then(|| from[self.below(from.len())].clone())
+    }
+
+    fn act(&mut self) -> Branch {
+        let subject = self.pick(&["title", "point", "logo"]).unwrap();
+        let nr = self.below(9) as f32;
+        let act = match self.below(4) {
+            0 => Branch::act(subject, "opacity").to(nr),
+            1 => Branch::act(subject, "opacity").by(nr),
+            2 => Branch::act(subject, "at").by([nr, -nr]),
+            _ => Branch::act(subject, "text").to(format!("{nr}")),
+        };
+        match self.below(4) {
+            0 => act.motion("bouncy"),
+            1 => act.ease(nr.into(), "linear"),
+            2 => act.ease(0.0, "linear"),
+            _ => act,
+        }
+    }
+
+    fn branch(&mut self) -> Branch {
+        let acts = [self.act(), self.act()];
+        let branch = match self.below(7) {
+            0 => Branch::chain(acts),
+            1 => Branch::all(acts),
+            2 => Branch::any(acts),
+            3 => Branch::flow(0.5, acts),
+            4 => Branch::pause(0.5),
+            _ => self.act(),
+        };
+        branch.delay(self.below(5) as f64 / 4.0 - 0.5)
+    }
+
+    fn edit(&mut self, scene: &Scene) -> Edit {
+        let ids = scene.nodes.keys().cloned().collect::<Vec<_>>();
+        let parent = match self.below(4) {
+            0 => None,
+            _ => self.pick(&ids),
+        };
+        let siblings = scene.children(parent.as_ref());
+        let sibling = self.pick(&siblings).cloned();
+        let at = match (self.below(4), sibling) {
+            (0, Some(sibling)) => Some(Place::Before(sibling)),
+            (1, Some(sibling)) => Some(Place::After(sibling)),
+            (2, _) => Some(Place::Start),
+            _ => None,
+        };
+        let id = self.pick(&ids).unwrap_or_else(|| "none".into());
+        match self.below(9) {
+            0 => Edit::Remove { id },
+            1 | 2 => Edit::Move { id, parent, at },
+            3 | 4 => {
+                let properties = [
+                    ("to", json!(self.below(9))),
+                    ("by", Value::Null),
+                    ("delay", json!(self.below(9))),
+                    ("motion", json!("snappy")),
+                    ("kind", json!("all")),
+                ];
+                let property = self.pick(&properties).unwrap();
+                Edit::Set {
+                    id,
+                    properties: Map::from_iter([(
+                        property.0.into(),
+                        property.1,
+                    )]),
+                }
+            }
+            5 => Edit::Stage {
+                subject: self
+                    .pick(&["title", "logo"])
+                    .unwrap()
+                    .into(),
+                field: "opacity".into(),
+                value: self.pick(&[None, Some(json!(0.25))]).unwrap(),
+            },
+            _ => Edit::Insert {
+                parent,
+                at,
+                node: Box::new(self.branch()),
+            },
+        }
+    }
+}
+
+#[test]
+fn every_edit_can_be_taken_back() {
+    let mut count = 0;
+    for seed in 1..=60 {
+        let mut random = Random(seed * 0x9e37_79b9);
+        let mut ids = Ids::new(seed);
+        let mut scene = Scene::default();
+        let mut undo = Vec::new();
+        for _ in 0..60 {
+            let edit = random.edit(&scene);
+            // As it comes from an agent.
+            let json = serde_json::to_string(&edit).unwrap();
+            assert_eq!(edit, serde_json::from_str(&json).unwrap());
+            let before = scene.clone();
+            match scene.apply(edit, &mut ids) {
+                Ok(back) => undo.push((before, back)),
+                Err(_) => assert_eq!(scene, before),
+            }
+        }
+        count += undo.len();
+        while let Some((before, back)) = undo.pop() {
+            scene.apply(back, &mut ids).unwrap();
+            assert_eq!(scene, before);
+        }
+    }
+    assert!(count > 1000, "{count}");
+}
+
+/// Every single value in a scene, by where it is.
+fn values(scene: &Scene) -> Map<String, Value> {
+    fn collect(at: &str, value: Value, all: &mut Map<String, Value>) {
+        // Two deep in the nodes, two deep on the stage.
+        let is_whole = at.matches('/').count() == 3;
+        match value {
+            Value::Object(map) if !is_whole => {
+                for (name, value) in map {
+                    collect(&format!("{at}/{name}"), value, all);
+                }
+            }
+            value => {
+                all.insert(at.into(), value);
+            }
+        }
+    }
+    let mut all = Map::new();
+    collect("", serde_json::to_value(scene).unwrap(), &mut all);
+    all
+}
+
+fn from_values(all: Map<String, Value>) -> Scene {
+    let mut scene = json!({});
+    for (at, value) in all {
+        let mut names = at[1..].split('/').peekable();
+        let mut into = &mut scene;
+        while let Some(name) = names.next() {
+            into = &mut into[name];
+            if names.peek().is_some() && into.is_null() {
+                *into = json!({});
+            }
+        }
+        *into = value;
+    }
+    serde_json::from_value(scene).unwrap()
+}
+
+/// `theirs` with everything set on it that is another in `ours` than
+/// it was in `base`.
+fn merged(base: &Scene, ours: &Scene, theirs: &Scene) -> Scene {
+    let [base, ours, mut all] = [base, ours, theirs].map(values);
+    for (at, value) in &ours {
+        if base.get(at) != Some(value) {
+            all.insert(at.clone(), value.clone());
+        }
+    }
+    for at in base.keys().filter(|at| !ours.contains_key(*at)) {
+        all.remove(at);
+    }
+    from_values(all)
+}
+
+/// Two change a scene apart from each other, however they like. What
+/// comes of it always plays, and a timeline that has followed all of
+/// it is what one made of the end is.
+#[test]
+fn what_two_make_of_it_always_plays() {
+    let registry = registry();
+    let mut problems = 0;
+    for seed in 1..=60 {
+        let mut random = Random(seed * 0x9e37_79b9);
+        let mut ids = [Ids::new(seed), Ids::new(seed + 1000)];
+        let mut scene = Scene::default();
+        let mut timeline = SceneTimeline::<World>::default();
+        let mut world = World::new();
+        let mut playhead = Playhead::new();
+        for _ in 0..12 {
+            let mut copies = [scene.clone(), scene.clone()];
+            for (copy, ids) in copies.iter_mut().zip(&mut ids) {
+                for _ in 0..4 {
+                    let edit = random.edit(copy);
+                    copy.apply(edit, ids).ok();
+                }
+            }
+            scene = merged(&scene, &copies[0], &copies[1]);
+            timeline.update(&scene, &registry);
+            problems += timeline.problems().len();
+            for _ in 0..3 {
+                let at = ms(random.below(6000) as u64);
+                timeline.apply(playhead.seek(at), &mut world);
+                assert_eq!(
+                    world,
+                    common::world_at(&scene, at),
+                    "seed {seed}, {at:?}\n{}",
+                    timeline.layout().outline(&scene),
+                );
+            }
+        }
+    }
+    // They do get in each other's way.
+    assert!(problems > 100, "{problems}");
+}
+
+#[test]
+fn a_refused_edit_says_what_to_do() {
+    let mut scene = common::scene(json!({ "nodes": {
+        "intro": { "kind": "chain" },
+        "inner": { "kind": "chain", "in": "intro", "order": "a" },
+        "fade": { "kind": "act", "subject": "title",
+            "field": "opacity", "to": 1, "in": "intro", "order": "b" }
+    } }));
+    let before = scene.clone();
+    let mut refused = |edit: Value| {
+        let edit = serde_json::from_value(edit).unwrap();
+        scene.apply(edit, &mut Ids::new(1)).unwrap_err().0
+    };
+    let good = json!({ "edit": "remove", "id": "fade" });
+    for (edit, why) in [
+        (
+            json!({ "edit": "remove", "id": "fad" }),
+            "there is no node `fad`: did you mean `fade`?",
+        ),
+        (
+            json!({ "edit": "move", "id": "intro", "in": "inner" }),
+            "`inner` is in `intro`, which cannot be in it too",
+        ),
+        (
+            json!({ "edit": "move", "id": "inner", "in": "fade" }),
+            "nothing can be in `fade`: only in chain, all, any and flow",
+        ),
+        (
+            json!({ "edit": "move", "id": "inner", "in": "intro",
+                "at": { "after": "intro" } }),
+            "there is no `intro` in `intro`",
+        ),
+        (
+            json!({ "edit": "set", "id": "fade",
+                "properties": { "delay": "1s" } }),
+            "`fade`: `delay` has to be a number of seconds, and is \"1s\"",
+        ),
+        (
+            json!({ "edit": "set", "id": "fade",
+                "properties": { "to": null } }),
+            "`fade`: it has neither `to` nor `by`",
+        ),
+        (
+            json!({ "edit": "insert", "in": "intro", "node": {
+                "kind": "all", "id": "new", "children": [
+                    { "kind": "pause", "id": "fade" }
+                ] } }),
+            "there is a node `fade` already",
+        ),
+        (
+            json!({ "edit": "insert", "node": {
+                "kind": "all", "id": "new", "children": [
+                    { "kind": "act", "id": "a", "subject": "title",
+                      "field": "opacity" }
+                ] } }),
+            "`a`: it has neither `to` nor `by`",
+        ),
+        (
+            json!({ "edit": "batch", "edits": [
+                good, { "edit": "remove", "id": "inner" }, good
+            ] }),
+            "there is no node `fade`",
+        ),
+    ] {
+        let said = refused(edit);
+        assert!(said.starts_with(why), "{said}");
+    }
+    assert_eq!(scene, before);
+}
+
+/// Several act at once on what plays: only what they change is
+/// touched.
+#[test]
+fn a_change_leaves_the_rest_playing() {
+    let registry = registry();
+    let mut ids = Ids::new(1);
+    let mut scene = Scene::default();
+    let fade = |to: f64, id| {
+        Branch::act("title", "opacity")
+            .to(to)
+            .ease(1.0, "linear")
+            .id(id)
+    };
+    let slide = Branch::act("logo", "at")
+        .to([10, 0])
+        .ease(1.0, "linear")
+        .id("slide");
+    let all = Branch::all([fade(0.0, "fade"), slide]).id("all");
+    scene.insert(None, None, all, &mut ids).unwrap();
+    let mut timeline = SceneTimeline::new(&scene, &registry);
+    let clip = |timeline: &SceneTimeline<World>, id: &str| {
+        timeline.clip(&id.into()).unwrap()
+    };
+    let before = ["fade", "slide"].map(|id| clip(&timeline, id));
+    let mut world = World::new();
+    let mut playhead = Playhead::new();
+    timeline.apply(playhead.seek(ms(500)), &mut world);
+
+    for (id, name, value) in [
+        ("fade", "motion", json!({ "secs": 2, "ease": "linear" })),
+        ("slide", "delay", json!(0.25)),
+    ] {
+        let properties = Map::from_iter([(name.into(), value)]);
+        let id = id.into();
+        scene.apply(Edit::Set { id, properties }, &mut ids).unwrap();
+    }
+    timeline.update(&scene, &registry);
+    assert_eq!(
+        ["fade", "slide"].map(|id| clip(&timeline, id)),
+        before
+    );
+    timeline.apply(&mut playhead, &mut world);
+    assert_eq!(world.0["title"].opacity, 0.75);
+    assert_eq!(world.0["logo"].at, [2.5, 0.0]);
+
+    // Gone, and with it what it did.
+    scene.remove(&"fade".into()).unwrap();
+    timeline.update(&scene, &registry);
+    timeline.apply(&mut playhead, &mut world);
+    assert_eq!(world.0["title"].opacity, 1.0);
+    assert_eq!(timeline.timeline().duration(), ms(1250));
+}

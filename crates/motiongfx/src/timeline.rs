@@ -287,6 +287,13 @@ impl<W: 'static> Timeline<W> {
         self.end = None;
     }
 
+    /// Lets it last until `until`, with a pause after what is done
+    /// before that. Instead of the pauses that were added with clips.
+    pub fn set_least_duration(&mut self, until: Duration) {
+        self.end = None;
+        self.reserved = until;
+    }
+
     pub fn add_marker(&mut self, marker: Marker) {
         self.end = None;
         let at = self
