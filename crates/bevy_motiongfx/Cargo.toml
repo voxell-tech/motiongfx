@@ -49,15 +49,7 @@ std = [
     "bevy_platform/std",
     "bevy_time/std",
 ]
-tracing = [
-    "dep:tracing",
-    "motiongfx/tracing",
-    "motiongfx_scene?/tracing",
-]
-diagnostics = [
-    "motiongfx/diagnostics",
-    "motiongfx_scene?/diagnostics",
-]
+tracing = ["dep:tracing"]
 asset = ["dep:bevy_asset"]
 transform = ["dep:bevy_transform"]
 color = ["dep:bevy_color"]

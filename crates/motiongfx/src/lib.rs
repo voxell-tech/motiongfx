@@ -1,22 +1,23 @@
 #![doc = include_str!("../README.md")]
 #![cfg_attr(not(feature = "std"), no_std)]
+#![deny(unsafe_code)]
 
 extern crate alloc;
 
-pub mod action;
-pub mod pipeline;
-pub mod registry;
-mod resources;
-pub mod sequence;
+pub mod act;
+pub mod clip;
+pub mod fragment;
+mod lane;
+pub mod live;
+pub mod playhead;
+mod store;
 pub mod subject;
 pub mod time;
 pub mod timeline;
-pub mod track;
 pub mod world;
 
 pub use field_path;
 pub use motiongfx_interp;
-pub use nonempty;
 
 pub mod prelude {
     pub use field_path::path::Path;
@@ -24,22 +25,20 @@ pub mod prelude {
     pub use motiongfx_interp::interpolation::{
         InterpFn, Interpolation,
     };
+    pub use motiongfx_interp::spring::Spring;
 
     pub use crate::ThreadSafe;
-    pub use crate::action::{
-        Action, ActionBuilder, ActionId, InterpActionBuilder,
+    pub use crate::act::{
+        Act, Action, act, act_step, act_with, by, to,
     };
-    pub use crate::nonempty::{self, nonempty};
+    pub use crate::clip::{Clip, ClipId, Motion, Repeat};
+    pub use crate::fragment::{Fragment, FragmentOrdering};
+    pub use crate::live::LiveTimeline;
     pub use crate::path;
-    pub use crate::pipeline::PipelineKey;
-    pub use crate::registry::{
-        LensRegistry, PipelineRegistry, Registry,
-    };
+    pub use crate::playhead::{Moment, Playhead, SectionEnd};
+    pub use crate::subject::SubjectId;
     pub use crate::time::{cs, ms, ns, s};
-    pub use crate::timeline::{Timeline, TimelineBuilder};
-    pub use crate::track::{
-        Track, TrackFragment, TrackList, TrackOrdering,
-    };
+    pub use crate::timeline::{Marker, Timeline};
     pub use crate::world::SubjectSource;
 }
 

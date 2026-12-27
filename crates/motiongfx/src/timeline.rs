@@ -1,0 +1,481 @@
+//! What every field is at every moment, open to changes at any time.
+
+use alloc::boxed::Box;
+use alloc::string::String;
+use alloc::vec::Vec;
+use core::any::{Any, TypeId};
+use core::time::Duration;
+
+use field_path::field::UntypedField;
+use hashbrown::HashMap;
+
+use crate::ThreadSafe;
+use crate::clip::{Clip, ClipId, Motion};
+use crate::fragment::Fragment;
+use crate::playhead::{Moment, Playhead, Seen};
+use crate::store::{Info, Location, SourceStore, Store};
+use crate::subject::SubjectId;
+use crate::world::SubjectSource;
+
+/// A named moment.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Marker {
+    pub at: Duration,
+    pub name: Option<String>,
+    /// Whether a [`Playhead`] rests here: it ends a section.
+    pub is_stop: bool,
+}
+
+/// A clip on a [`Timeline`].
+#[derive(Clone, Copy, Debug)]
+pub struct PlacedClip {
+    pub id: ClipId,
+    pub clip: Clip,
+    /// Of two clips that start together, the one with the higher
+    /// order takes over from the other.
+    pub order: u64,
+    pub field: UntypedField,
+    /// When the next clip on its field starts, if that is before this
+    /// one is done.
+    pub taken_over_at: Option<Duration>,
+}
+
+impl From<Info> for PlacedClip {
+    fn from(info: Info) -> Self {
+        Self {
+            id: info.id,
+            clip: info.clip,
+            order: info.order,
+            field: info.field,
+            taken_over_at: info.taken_over_at,
+        }
+    }
+}
+
+/// What every animated field of a world is, at every moment.
+///
+/// - **It is a function of time.** What it writes at a moment depends
+///   on its clips and on that moment, and on nothing that was shown
+///   before. Every viewer sees the same, wherever they came from.
+/// - **It is always open.** Clips are added, moved and removed while
+///   it plays, and only what a change has an effect on is worked out
+///   again.
+/// - **A clip has its field until the next one starts.** That one
+///   takes over from where the field is, at the speed it has
+///   ([`Motion`]). A field and its parts are one in this: a clip on
+///   `position` takes `position.x` over, and the other way around.
+///
+/// The value of a field before anything moved it is the timeline's
+/// own copy ([`Self::capture`]): a clip can be added to a world that
+/// the timeline is moving already.
+pub struct Timeline<W> {
+    stores: Vec<(TypeId, Box<dyn Store<W>>)>,
+    locations: HashMap<ClipId, Location>,
+    /// By time.
+    markers: Vec<Marker>,
+    next_id: u64,
+    revision: u64,
+    is_dirty: bool,
+    /// Whether the world had no source yet for one of its subjects.
+    is_missing_sources: bool,
+    /// The end of what was added, with the pauses after its clips.
+    reserved: Duration,
+    /// [`Self::duration`], while nothing has changed.
+    end: Option<Duration>,
+}
+
+impl<W: 'static> Default for Timeline<W> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<W: 'static> From<Fragment<W>> for Timeline<W> {
+    fn from(fragment: Fragment<W>) -> Self {
+        let mut timeline = Self::new();
+        timeline.insert(Duration::ZERO, fragment);
+        timeline
+    }
+}
+
+/// Changes.
+impl<W: 'static> Timeline<W> {
+    pub fn new() -> Self {
+        Self {
+            stores: Vec::new(),
+            locations: HashMap::default(),
+            markers: Vec::new(),
+            next_id: 0,
+            revision: 0,
+            is_dirty: false,
+            is_missing_sources: false,
+            reserved: Duration::ZERO,
+            end: None,
+        }
+    }
+
+    /// One fragment after another, with a stop between each two.
+    pub fn from_sections(
+        sections: impl IntoIterator<Item = Fragment<W>>,
+    ) -> Self {
+        let mut timeline = Self::new();
+        for (nr, section) in sections.into_iter().enumerate() {
+            let at = timeline.duration();
+            if nr > 0 {
+                timeline.add_marker(Marker {
+                    at,
+                    name: None,
+                    is_stop: true,
+                });
+            }
+            timeline.insert(at, section);
+        }
+        timeline
+    }
+
+    /// Adds the clips of `fragment`, with their times counted from
+    /// `at`. Returns their ids, in the fragment's order.
+    pub fn insert(
+        &mut self,
+        at: Duration,
+        fragment: Fragment<W>,
+    ) -> Vec<ClipId> {
+        let end = at.saturating_add(fragment.duration());
+        self.reserved = self.reserved.max(end);
+        self.changed();
+        let clips = fragment.clips.into_iter();
+        let ids = clips.map(|(mut clip, body)| {
+            clip.start = clip.start.saturating_add(at);
+            clip.stops_at =
+                clip.stops_at.map(|time| time.saturating_add(at));
+            let id = ClipId(self.next_id);
+            self.next_id += 1;
+            let location = body.place(self, id, id.0, clip);
+            self.locations.insert(id, location);
+            id
+        });
+        ids.collect()
+    }
+
+    /// Whether there was one. Its field is then what it was before
+    /// that clip, or what an earlier one makes of it.
+    pub fn remove(&mut self, id: ClipId) -> bool {
+        let Some(location) = self.locations.remove(&id) else {
+            return false;
+        };
+        self.changed();
+        self.stores[location.store].1.remove(location, id);
+        true
+    }
+
+    fn edit(
+        &mut self,
+        id: ClipId,
+        mut edit: impl FnMut(&mut Clip, &mut u64),
+    ) -> bool {
+        let Some(&location) = self.locations.get(&id) else {
+            return false;
+        };
+        self.changed();
+        self.stores[location.store].1.edit(location, id, &mut edit);
+        true
+    }
+
+    /// Lets a clip start at another time.
+    pub fn move_to(&mut self, id: ClipId, start: Duration) -> bool {
+        self.edit(id, |clip, _| {
+            clip.start = start;
+        })
+    }
+
+    pub fn set_motion(&mut self, id: ClipId, motion: Motion) -> bool {
+        self.edit(id, |clip, _| clip.motion = motion)
+    }
+
+    /// Lets it hold the value it has at `at`, from then on.
+    pub fn stop(&mut self, id: ClipId, at: Duration) -> bool {
+        self.edit(id, |clip, _| clip.stops_at = Some(at))
+    }
+
+    /// Which of two clips that start together takes over from the
+    /// other: the one with the higher order. By itself it is the one
+    /// that was added later.
+    pub fn set_order(&mut self, id: ClipId, to: u64) -> bool {
+        self.edit(id, |_, order| *order = to)
+    }
+
+    /// Removes every clip that starts after `at`: what was planned
+    /// and has not happened. What runs then goes on to its end.
+    /// Returns the ids.
+    pub fn remove_after(&mut self, at: Duration) -> Vec<ClipId> {
+        let mut removed = Vec::new();
+        for (_, store) in &mut self.stores {
+            store.remove_after(at, &mut removed);
+        }
+        self.reserved = self.reserved.min(at);
+        self.markers.retain(|marker| marker.at <= at);
+        self.drop_locations(&removed);
+        removed
+    }
+
+    /// Lets everything that runs at `at` hold the value it has then.
+    pub fn stop_running(&mut self, at: Duration) {
+        self.changed();
+        for (_, store) in &mut self.stores {
+            store.stop_running(at);
+        }
+    }
+
+    /// Drops the clips that have no part in any moment from `at` on,
+    /// so a timeline that goes on for hours stays as small as what
+    /// moves in it. What they made of their fields stays. Returns
+    /// their ids; the moments before `at` are lost.
+    pub fn forget_before(&mut self, at: Duration) -> Vec<ClipId> {
+        self.bake();
+        let mut forgotten = Vec::new();
+        for (_, store) in &mut self.stores {
+            store.forget_before(at, &mut forgotten);
+        }
+        self.reserved = self.reserved.max(at.min(self.duration()));
+        self.drop_locations(&forgotten);
+        forgotten
+    }
+
+    /// Like [`Self::forget_before`], for a world that other things
+    /// move too: also lets go of every subject that is at rest from
+    /// `at` on, or gone from `world`. One that something moves later
+    /// goes from what `world` made of it.
+    ///
+    /// A world that is made anew then lacks what they had become.
+    pub fn release(
+        &mut self,
+        at: Duration,
+        world: &W,
+    ) -> Vec<ClipId> {
+        self.capture(world);
+        self.bake();
+        let mut released = Vec::new();
+        for (_, store) in &mut self.stores {
+            store.release(at, world, &mut released);
+        }
+        self.is_missing_sources = true;
+        self.drop_locations(&released);
+        released
+    }
+
+    /// Drops a subject with all its clips, once its world has.
+    pub fn remove_subject<I, S>(&mut self, id: &I) -> Vec<ClipId>
+    where
+        W: SubjectSource<I, S>,
+        I: SubjectId,
+        S: Clone + ThreadSafe,
+    {
+        let removed = self.store::<I, S>().1.remove_subject(id);
+        self.drop_locations(&removed);
+        removed
+    }
+
+    fn drop_locations(&mut self, ids: &[ClipId]) {
+        for id in ids {
+            self.locations.remove(id);
+        }
+        self.changed();
+    }
+
+    fn changed(&mut self) {
+        self.is_dirty = true;
+        self.end = None;
+    }
+
+    pub fn add_marker(&mut self, marker: Marker) {
+        self.end = None;
+        let at = self
+            .markers
+            .partition_point(|other| other.at <= marker.at);
+        self.markers.insert(at, marker);
+    }
+
+    pub fn clear_markers(&mut self) {
+        self.end = None;
+        self.markers.clear();
+    }
+
+    /// The store of a kind of subject, which is made if there is none.
+    pub(crate) fn store<I, S>(
+        &mut self,
+    ) -> (usize, &mut SourceStore<I, S>)
+    where
+        W: SubjectSource<I, S>,
+        I: SubjectId,
+        S: Clone + ThreadSafe,
+    {
+        let kind = TypeId::of::<SourceStore<I, S>>();
+        let nr = self.stores.iter().position(|(id, _)| *id == kind);
+        let nr = nr.unwrap_or_else(|| {
+            let store = Box::new(SourceStore::<I, S>::default());
+            self.stores.push((kind, store));
+            self.stores.len() - 1
+        });
+        let store: &mut dyn Any = &mut *self.stores[nr].1;
+        (nr, store.downcast_mut().expect("the store of its types"))
+    }
+}
+
+/// Playing.
+impl<W: 'static> Timeline<W> {
+    /// Writes into `world` what every field is where `playhead` is.
+    /// Fields that nothing has moved since the last time are left
+    /// alone, so they are free for something else once their clips are
+    /// done.
+    pub fn apply(&mut self, playhead: &mut Playhead, world: &mut W) {
+        self.capture(world);
+        self.bake();
+        self.sample(playhead, world);
+    }
+
+    /// The first of the steps of [`Self::apply`]: copies the sources
+    /// of new subjects, which is what their fields are before anything
+    /// moves them. One that `world` does not have yet is looked for
+    /// again the next time.
+    pub fn capture(&mut self, world: &W) {
+        if !self.is_dirty && !self.is_missing_sources {
+            return;
+        }
+        self.is_missing_sources = false;
+        for (_, store) in &mut self.stores {
+            let captured = store.capture(world);
+            self.is_dirty |= captured.is_new;
+            self.is_missing_sources |= captured.is_missing;
+        }
+    }
+
+    /// The second step: works out the values of the clips that a
+    /// change had an effect on. Does nothing if there was none.
+    pub fn bake(&mut self) {
+        if !self.is_dirty {
+            return;
+        }
+        self.is_dirty = false;
+        self.revision += 1;
+        for (_, store) in &mut self.stores {
+            store.bake(self.revision);
+        }
+        self.end = Some(self.duration());
+    }
+
+    /// The last step. Does not change the timeline, so several worlds
+    /// can be written from it, each with a playhead of its own.
+    pub fn sample(&self, playhead: &mut Playhead, world: &mut W) {
+        let at = playhead.moment();
+        let seen = playhead.seen;
+        if seen.is_some_and(|seen| {
+            seen.at == at && seen.revision == self.revision
+        }) {
+            return;
+        }
+        for (_, store) in &self.stores {
+            store.sample(seen, at, world, &mut playhead.scratch);
+        }
+        playhead.seen = Some(Seen {
+            at,
+            revision: self.revision,
+        });
+    }
+
+    /// Takes `source` for what a subject is before anything moves it.
+    /// Returns whether the timeline has that subject.
+    pub fn set_baseline<I, S>(&mut self, id: &I, source: S) -> bool
+    where
+        W: SubjectSource<I, S>,
+        I: SubjectId,
+        S: Clone + ThreadSafe,
+    {
+        self.changed();
+        self.store::<I, S>().1.set_baseline(id, source)
+    }
+
+    /// A subject's source as the timeline makes it at `at`, without a
+    /// world. `None` for one it does not have, and before it was
+    /// [captured](Self::capture).
+    pub fn source_at<I, S>(
+        &mut self,
+        id: &I,
+        at: impl Into<Moment>,
+    ) -> Option<S>
+    where
+        W: SubjectSource<I, S>,
+        I: SubjectId,
+        S: Clone + ThreadSafe,
+    {
+        self.bake();
+        self.store::<I, S>().1.source_at(id, at.into())
+    }
+}
+
+/// What is on it.
+impl<W: 'static> Timeline<W> {
+    /// The end of the last clip, or of what was added with a pause
+    /// after it. Clips that repeat until something takes over count
+    /// once.
+    pub fn duration(&self) -> Duration {
+        self.end.unwrap_or_else(|| {
+            let ends = self.stores.iter().map(|(_, s)| s.end());
+            let marker = self.markers.last().map(|marker| marker.at);
+            ends.chain(marker)
+                .fold(self.reserved, |last, end| last.max(end))
+        })
+    }
+
+    /// Whether nothing runs at `at` or starts after it.
+    pub fn is_at_rest_from(&self, at: Duration) -> bool {
+        self.stores.iter().all(|(_, s)| s.is_at_rest_from(at))
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.locations.is_empty()
+    }
+
+    pub fn clip(&self, id: ClipId) -> Option<PlacedClip> {
+        let location = *self.locations.get(&id)?;
+        let store = &self.stores[location.store].1;
+        store.info(location, id).map(PlacedClip::from)
+    }
+
+    /// Every clip, by when it starts.
+    pub fn clips(&self) -> Vec<PlacedClip> {
+        let mut clips = Vec::<PlacedClip>::new();
+        for (_, store) in &self.stores {
+            store.for_each(&mut |info| clips.push(info.into()));
+        }
+        clips.sort_unstable_by_key(|placed| {
+            (placed.clip.start, placed.order, placed.id)
+        });
+        clips
+    }
+
+    /// By time.
+    pub fn markers(&self) -> &[Marker] {
+        &self.markers
+    }
+
+    /// Where playheads rest, by time.
+    pub fn stops(&self) -> impl Iterator<Item = Duration> + '_ {
+        self.markers
+            .iter()
+            .filter(|marker| marker.is_stop)
+            .map(|marker| marker.at)
+    }
+
+    /// Where a section starts and ends. Sections are what is between
+    /// two stops.
+    pub fn section(&self, nr: usize) -> (Duration, Duration) {
+        let mut stops = self.stops().skip(nr.saturating_sub(1));
+        let start = if nr == 0 {
+            Some(Duration::ZERO)
+        } else {
+            stops.next()
+        };
+        let end = self.duration();
+        (start.unwrap_or(end), stops.next().unwrap_or(end))
+    }
+}

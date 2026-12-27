@@ -1,246 +1,72 @@
-//! Actions on overlapping field paths of one subject: non-conflicting
-//! ones compose through baking, conflicting ones drop the earlier at
-//! compile.
+//! Clips on a field and on a part of it: whichever starts later has
+//! what they share, and goes on from what the other made of it.
 
 use motiongfx::prelude::*;
 
 mod common;
 use common::{
-    CUBE, Transform, Vec3, World, lerp_f32, lerp_vec3, sample_at,
+    CUBE, Transform, Vec3, World, assert_near, cube_at, vec3,
     world_starting_at,
 };
 
-/// `translation.x` then a chained (non-overlapping) whole
-/// `translation`. The second action bakes its start from the composed
-/// `x`, so `x` eases from 6, not from the initial 0.
-#[test]
-fn sub_field_then_whole_field_composes() {
-    let mut registry = Registry::new();
-    let mut builder = registry.create_builder::<World>();
+fn whole(to_: Vec3, secs: u64) -> Fragment<World> {
+    act(CUBE, path!(Transform.translation), to(to_)).play(s(secs))
+}
 
-    let track = [
-        builder
-            .act_builder(CUBE, path!(Transform.translation.x), |_| {
-                6.0
-            })
-            .with_interp(lerp_f32)
-            .play(s(2)),
-        builder
-            .act_builder(CUBE, path!(Transform.translation), |_| {
-                Vec3 {
-                    x: 3.0,
-                    y: 1.0,
-                    z: 2.0,
-                }
-            })
-            .with_interp(lerp_vec3)
-            .play(s(2)),
-    ]
-    .ord_chain();
+fn only_x(x: f32, secs: u64) -> Fragment<World> {
+    act(CUBE, path!(Transform.translation.x), to(x)).play(s(secs))
+}
 
-    let mut timeline = builder.compile(track.compile());
-    let mut world = world_starting_at(Vec3 {
-        x: 0.0,
-        y: 1.0,
-        z: 0.0,
+fn at(fragment: Fragment<World>, from: Vec3, times: &[u64]) -> Vec3 {
+    let mut timeline = Timeline::from(fragment);
+    let mut world = world_starting_at(from);
+    let mut playhead = Playhead::new();
+    let shown = times.iter().map(|time| {
+        cube_at(&mut timeline, &mut playhead, &mut world, ms(*time))
     });
-    timeline.bake_actions(&registry, &world);
-
-    // Step past `translation.x` so only the whole-`translation` clip
-    // is live, then land halfway through it.
-    sample_at(&registry, &mut timeline, &mut world, cs(210));
-    let translation =
-        sample_at(&registry, &mut timeline, &mut world, s(3));
-
-    assert!(
-        (translation.x - 4.5).abs() < 1e-3,
-        "x should ease 6 -> 3, got {}",
-        translation.x,
-    );
+    shown.last().unwrap()
 }
 
-/// Whole `translation` then a chained `translation.x`. `translation.x`
-/// bakes its start from where `translation` left `x`.
 #[test]
-fn whole_field_then_sub_field_composes() {
-    let mut registry = Registry::new();
-    let mut builder = registry.create_builder::<World>();
-
-    let track = [
-        builder
-            .act_builder(CUBE, path!(Transform.translation), |_| {
-                Vec3 {
-                    x: 5.0,
-                    y: 5.0,
-                    z: 5.0,
-                }
-            })
-            .with_interp(lerp_vec3)
-            .play(s(2)),
-        builder
-            .act_builder(CUBE, path!(Transform.translation.x), |_| {
-                9.0
-            })
-            .with_interp(lerp_f32)
-            .play(s(2)),
-    ]
-    .ord_chain();
-
-    let mut timeline = builder.compile(track.compile());
-    let mut world = world_starting_at(Vec3::default());
-    timeline.bake_actions(&registry, &world);
-
-    sample_at(&registry, &mut timeline, &mut world, cs(210));
-    let translation =
-        sample_at(&registry, &mut timeline, &mut world, s(3));
-
-    assert!(
-        (translation.x - 7.0).abs() < 1e-3,
-        "x should ease 5 -> 9, got {}",
-        translation.x,
-    );
-    assert!(
-        (translation.y - 5.0).abs() < 1e-3
-            && (translation.z - 5.0).abs() < 1e-3,
-        "y and z hold where `translation` left them, got {translation:?}",
-    );
+fn the_whole_goes_on_from_its_part() {
+    let clips = [only_x(6.0, 2), whole(vec3(3.0, 1.0, 2.0), 2)];
+    let now =
+        at(clips.ord_chain(), vec3(0.0, 1.0, 0.0), &[2100, 3000]);
+    assert_near(now.x, 4.5);
 }
 
-/// A seek that lands inside a later `translation.x` clip while the
-/// earlier whole-`translation` clip resolves to its end in the same
-/// pass. The `x` slide is newer and wins, whichever pipeline samples
-/// first.
 #[test]
-fn boundary_crossing_seek_applies_child_alias_last() {
-    let mut registry = Registry::new();
-    let mut builder = registry.create_builder::<World>();
-
-    let track = [
-        builder
-            .act_builder(CUBE, path!(Transform.translation), |_| {
-                Vec3 {
-                    x: 2.0,
-                    y: 5.0,
-                    z: 5.0,
-                }
-            })
-            .with_interp(lerp_vec3)
-            .play(s(2)),
-        builder
-            .act_builder(CUBE, path!(Transform.translation.x), |_| {
-                9.0
-            })
-            .with_interp(lerp_f32)
-            .play(s(2)),
-    ]
-    .ord_chain();
-
-    let mut timeline = builder.compile(track.compile());
-    let mut world = world_starting_at(Vec3::default());
-    timeline.bake_actions(&registry, &world);
-
-    // From t = 0 straight to t = 3: past the whole-`translation` clip
-    // [0, 2] (-> its end) and halfway through `translation.x` [2, 4].
-    let translation =
-        sample_at(&registry, &mut timeline, &mut world, s(3));
-
-    assert!(
-        (translation.x - 5.5).abs() < 1e-3,
-        "x eases 2 -> 9 and is not clobbered by `translation`'s end, got {}",
-        translation.x,
-    );
-    assert!(
-        (translation.y - 5.0).abs() < 1e-3
-            && (translation.z - 5.0).abs() < 1e-3,
-        "y and z hold where `translation` ended, got {translation:?}",
-    );
+fn a_part_goes_on_from_the_whole() {
+    let clips = || [whole(vec3(5.0, 5.0, 5.0), 2), only_x(9.0, 2)];
+    // Straight there as well as from one to the next.
+    for times in [&[3000][..], &[2100, 3000]] {
+        let now = at(clips().ord_chain(), Vec3::default(), times);
+        assert_near(now.x, 7.0);
+        assert_eq!((now.y, now.z), (5.0, 5.0));
+    }
 }
 
-/// `translation.x` and `translation.y` fully overlap in time but do
-/// not alias, so both run.
 #[test]
-fn sibling_sub_fields_do_not_conflict() {
-    let mut registry = Registry::new();
-    let mut builder = registry.create_builder::<World>();
-
-    let track = [
-        builder
-            .act_builder(CUBE, path!(Transform.translation.x), |_| {
-                6.0
-            })
-            .with_interp(lerp_f32)
-            .play(s(4)),
-        builder
-            .act_builder(CUBE, path!(Transform.translation.y), |_| {
-                8.0
-            })
-            .with_interp(lerp_f32)
-            .play(s(4)),
-    ]
-    .ord_all();
-
-    let mut timeline = builder.compile(track.compile());
-    let mut world = world_starting_at(Vec3::default());
-    timeline.bake_actions(&registry, &world);
-
-    let translation =
-        sample_at(&registry, &mut timeline, &mut world, s(2));
-
-    assert!(
-        (translation.x - 3.0).abs() < 1e-3,
-        "x eases 0 -> 6: {}",
-        translation.x,
-    );
-    assert!(
-        (translation.y - 4.0).abs() < 1e-3,
-        "y eases 0 -> 8: {}",
-        translation.y,
-    );
+fn neighbours_have_nothing_to_do_with_each_other() {
+    let y = act(CUBE, path!(Transform.translation.y), to(8.0));
+    let clips = [only_x(6.0, 4), y.play(s(4))];
+    let now = at(clips.ord_all(), Vec3::default(), &[2000]);
+    assert_eq!(now, vec3(3.0, 4.0, 0.0));
 }
 
-/// Whole `translation` then an overlapping `translation.x`. The
-/// `translation` clip is dropped at compile, so only the `x` slide
-/// runs and `y`/`z` never move.
+/// `x` starts while the whole still runs: it has its part from then
+/// on, and the rest of the whole goes on.
 #[test]
-fn overlapping_whole_and_sub_field_drops_the_earlier() {
-    let mut registry = Registry::new();
-    let mut builder = registry.create_builder::<World>();
-
-    let track = [
-        builder
-            .act_builder(CUBE, path!(Transform.translation), |_| {
-                Vec3 {
-                    x: 5.0,
-                    y: 5.0,
-                    z: 5.0,
-                }
-            })
-            .with_interp(lerp_vec3)
-            .play(s(4)),
-        builder
-            .act_builder(CUBE, path!(Transform.translation.x), |_| {
-                9.0
-            })
-            .with_interp(lerp_f32)
-            .play(s(2)),
-    ]
-    .ord_flow(s(1));
-
-    let mut timeline = builder.compile(track.compile());
-    let mut world = world_starting_at(Vec3::default());
-    timeline.bake_actions(&registry, &world);
-
-    // The surviving `translation.x` clip is [1, 3]; halfway is t = 2.
-    let translation =
-        sample_at(&registry, &mut timeline, &mut world, s(2));
-
-    assert!(
-        (translation.x - 4.5).abs() < 1e-3,
-        "x eases 0 -> 9: {}",
-        translation.x,
-    );
-    assert!(
-        translation.y == 0.0 && translation.z == 0.0,
-        "`translation`'s y/z motion was dropped, got {translation:?}",
-    );
+fn a_part_takes_over_only_what_it_moves() {
+    let clips = || [whole(vec3(8.0, 8.0, 8.0), 4), only_x(10.0, 2)];
+    let show = |times: &[u64]| {
+        at(clips().ord_flow(s(1)), Vec3::default(), times)
+    };
+    // From where the whole was, 2, to 10.
+    assert_eq!(show(&[2000]), vec3(6.0, 4.0, 4.0));
+    // It is done at 3 and holds `x`, whichever way one gets here.
+    for times in [&[3500][..], &[2000, 3500], &[3900, 3500]] {
+        assert_eq!(show(times), vec3(10.0, 7.0, 7.0));
+    }
+    assert_eq!(show(&[3500, 500]), vec3(1.0, 1.0, 1.0));
 }

@@ -36,7 +36,6 @@ velyst = "0.1.0"
 field_path = "0.6.0"
 typarena = { version = "0.1.0", features = ["send", "sync"] }
 libm = "0.2"
-nonempty = { version = "0.12", default-features = false }
 hashbrown = { version = "0.17", default-features = false }
 indexmap = { version = "2.14", default-features = false }
 uuid = { version = "1.24", default-features = false }

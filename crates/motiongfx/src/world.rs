@@ -1,6 +1,6 @@
 use crate::subject::SubjectId;
 
-/// Provides read and write access to a source type `S` by subject id `I`.
+/// Where a timeline reads and writes its subjects.
 pub trait SubjectSource<I: SubjectId, S: 'static> {
     fn get_source(&self, id: I) -> Option<&S>;
 

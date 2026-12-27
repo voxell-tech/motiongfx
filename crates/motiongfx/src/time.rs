@@ -1,12 +1,8 @@
 //! Time conversion helpers.
 //!
-//! Timing is stored as [`Duration`] so that the durations accumulated by
-//! the track combinators and the clip offsets accumulated when delaying a
-//! [`Sequence`] can never disagree. Float seconds are not associative, so
-//! the two used to drift apart by a few ULPs, tripping the non-overlap
-//! assertion and leaving the playhead clamp short of the final clip's end.
-//!
-//! [`Sequence`]: crate::sequence::Sequence
+//! Timing is stored as [`Duration`], which adds up exactly. Float
+//! seconds are not associative, so a fragment's duration and its last
+//! clip's end would drift apart by a few ULPs.
 
 use core::time::Duration;
 
