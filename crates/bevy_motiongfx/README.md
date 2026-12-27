@@ -30,102 +30,91 @@ App::new()
 
 ### Create Animations
 
-For a more thorough walkthrough on the `Timeline` API, read the
+A `BevyTimeline` on an entity plays right away. For a more thorough
+walkthrough on timelines, read the
 [MotionGfx docs](https://docs.rs/motiongfx/latest/motiongfx).
 
-This example demonstrates how to animate an `Entity`.
-
 ```rust
 use bevy::prelude::*;
 use bevy_motiongfx::prelude::*;
 
-fn build_timeline(
+fn slide(
     mut commands: Commands,
-    mut motiongfx: ResMut<MotionGfxManager>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
-    // Spawn the Entity.
-    let entity = commands
-        .spawn(Transform::from_xyz(-3.0, 0.0, 0.0))
-        .id();
-
-    // Build the timeline.
-    let mut b = motiongfx.create_builder();
-    let track = b
-        .act(entity, path!(Transform.translation.x), |x| {
-            x + 6.0
-        })
-        .play(s(1))
-        .compile();
-
-    let timeline = b.compile(track);
-
-    // Spawn the timeline.
-    commands.spawn(motiongfx.add_timeline(timeline));
-}
-```
-
-This example demonstrates how to animate an `Asset`.
-
-```rust
-use bevy::prelude::*;
-use bevy_motiongfx::prelude::*;
-
-fn build_timeline(
-    mut commands: Commands,
-    mut motiongfx: ResMut<MotionGfxManager>,
-    mut materials: ResMut<Assets<StandardMaterial>>
-) {
-    // Create the asset.
     let material =
         materials.add(StandardMaterial::from_color(Srgba::BLUE));
-    // Spawn an entity to prevent the asset from dropping.
-    commands.spawn(MeshMaterial3d(material.clone()));
+    let entity = commands
+        .spawn((
+            Transform::from_xyz(-3.0, 0.0, 0.0),
+            MeshMaterial3d(material.clone()),
+        ))
+        .id();
 
-    // Build the timeline.
-    let mut b = motiongfx.create_builder();
-    let track = b
-        .act(
-          // AssetIds must be type-erased.
-          material.untyped().id(),
-          path!(StandardMaterial.base_color),
-          |_| Srgba::RED.into(),
-        )
-        .play(s(1))
-        .compile();
-
-    let timeline = b.compile(track);
-
-    // Spawn the timeline.
-    commands.spawn(motiongfx.add_timeline(timeline));
-}
-```
-
-### Controllers
-
-Controllers are helper components for automating the target time and
-target track of a `Timeline`.
-
-```rust
-use bevy::prelude::*;
-use bevy_motiongfx::prelude::*;
-
-fn build_timeline(
-    mut commands: Commands,
-    mut motiongfx: ResMut<MotionGfxManager>,
-) {
-    // Build the timeline.
-    let mut b = motiongfx.create_builder();
-    // Add actions here...
-    let track = TrackFragment::new().compile();
-    let timeline = b.compile(track);
-
-    // Spawn the timeline with a controller.
-    commands.spawn((
-        motiongfx.add_timeline(timeline),
-        RealtimePlayer::new().with_playing(true),
+    commands.spawn(BevyTimeline::new(
+        [
+            // A component of an entity.
+            act(entity, path!(Transform.translation.x), by(6.0))
+                .play(s(1)),
+            // An asset, by its untyped id.
+            act(
+                material.id().untyped(),
+                path!(StandardMaterial.base_color),
+                to(Srgba::RED.into()),
+            )
+            .play(s(1)),
+        ]
+        .ord_all(),
     ));
 }
 ```
+
+The entity also has a `Player`, which says whether it plays, how fast
+and by which clock (`Player::recording(60)` goes frame by frame), and a
+`BevyPlayhead`, which says where it is. When a section has ended, the
+entity gets a `SectionEnded` event.
+
+### Motion in a Game
+
+What a game decides as it goes is cued on `LiveMotion`, from any
+system. A cue can come at any time: it takes over from what moves the
+field, at the speed it has. What has come to rest is free for the game
+to move.
+
+```rust
+use bevy::prelude::*;
+use bevy_motiongfx::prelude::*;
+
+#[derive(Component)]
+struct Selected;
+
+fn grow(
+    selected: On<Add<Selected>>,
+    mut motion: ResMut<LiveMotion>,
+) {
+    let scale = path!(Transform.scale);
+    let larger = act(selected.entity, scale, to(Vec3::splat(1.2)));
+    motion.cue(larger.spring(Spring::BOUNCY));
+}
+
+fn shrink(
+    selected: On<Remove<Selected>>,
+    mut motion: ResMut<LiveMotion>,
+) {
+    let scale = path!(Transform.scale);
+    let normal = act(selected.entity, scale, to(Vec3::ONE));
+    motion.cue(normal.spring(Spring::SMOOTH));
+}
+```
+
+### Scenes
+
+With the `scene` feature, `BevyScene` plays a `.mgx.json` file: a
+[scene](https://docs.rs/motiongfx_scene) that people and agents write.
+Give the entities it moves a `SceneSubject` with the name they have in
+it. `BevySceneRegistry` holds the fields that scenes can move; those of
+`Transform` are there. A scene plays on where it is when its file
+changes, and says in the log what is wrong with it.
 
 ## Version Matrix
 

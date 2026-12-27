@@ -1,0 +1,179 @@
+//! Timelines, live motion and scenes in an app.
+
+use std::time::Duration;
+
+use bevy::prelude::*;
+use bevy::time::TimeUpdateStrategy;
+use bevy_motiongfx::prelude::*;
+
+/// An app where every frame takes `frame`.
+fn app(frame: Duration) -> App {
+    let mut app = App::new();
+    app.add_plugins((
+        MinimalPlugins,
+        AssetPlugin::default(),
+        BevyMotionGfxPlugin,
+    ))
+    .init_resource::<Ends>()
+    .add_observer(
+        |ended: On<SectionEnded>, mut ends: ResMut<Ends>| {
+            ends.0.push((ended.section, ended.is_last));
+        },
+    );
+    // The first frame takes no time.
+    app.update();
+    app.insert_resource(TimeUpdateStrategy::ManualDuration(frame));
+    app
+}
+
+#[derive(Resource, Default)]
+struct Ends(Vec<(usize, bool)>);
+
+fn x(app: &App, entity: Entity) -> f32 {
+    app.world().get::<Transform>(entity).unwrap().translation.x
+}
+
+fn updates(app: &mut App, count: usize) {
+    for _ in 0..count {
+        app.update();
+    }
+}
+
+fn slide(entity: Entity, to_: f32) -> Fragment<BevyWorld> {
+    act(entity, path!(Transform.translation.x), to(to_)).play(s(1))
+}
+
+#[test]
+fn a_timeline_plays_section_by_section() {
+    let mut app = app(ms(250));
+    let cube = app.world_mut().spawn(Transform::default()).id();
+    let sections = [slide(cube, 4.0), slide(cube, 0.0)];
+    let timeline = Timeline::from_sections(sections);
+    let player =
+        app.world_mut().spawn(BevyTimeline::new(timeline)).id();
+    updates(&mut app, 2);
+    assert_eq!(x(&app, cube), 2.0);
+    updates(&mut app, 5);
+    assert_eq!(x(&app, cube), 4.0);
+    assert_eq!(app.world().resource::<Ends>().0, [(0, false)]);
+
+    // Once it is done, something else can move it.
+    let mut transform = app.world_mut().get_mut::<Transform>(cube);
+    transform.as_mut().unwrap().translation.x = 9.0;
+    updates(&mut app, 1);
+    assert_eq!(x(&app, cube), 9.0);
+
+    let world = app.world_mut();
+    let mut players =
+        world.query::<(&BevyTimeline, &mut BevyPlayhead)>();
+    let (timeline, mut playhead) = players.single_mut(world).unwrap();
+    playhead.enter_section(timeline, 1, SectionEnd::Start);
+    updates(&mut app, 1);
+    assert_eq!(x(&app, cube), 3.0);
+    updates(&mut app, 5);
+    assert_eq!(app.world().resource::<Ends>().0[1..], [(1, true)]);
+
+    // Back to where the section starts.
+    app.world_mut().get_mut::<Player>(player).unwrap().speed = -2.0;
+    updates(&mut app, 1);
+    assert_eq!(x(&app, cube), 2.0);
+    updates(&mut app, 5);
+    assert_eq!(x(&app, cube), 4.0);
+    assert_eq!(app.world().resource::<Ends>().0[2..], [(1, false)]);
+}
+
+#[test]
+fn what_is_cued_moves_and_is_let_go_of() {
+    let mut app = app(ms(250));
+    let cube = app.world_mut().spawn(Transform::default()).id();
+    let cue = |app: &mut App, to| {
+        app.world_mut()
+            .resource_mut::<LiveMotion>()
+            .cue(slide(cube, to));
+    };
+    cue(&mut app, 4.0);
+    updates(&mut app, 2);
+    assert_eq!(x(&app, cube), 2.0);
+    // Somewhere else, on the way.
+    cue(&mut app, -2.0);
+    updates(&mut app, 2);
+    assert_eq!(x(&app, cube), 0.0);
+    updates(&mut app, 3);
+    assert_eq!(x(&app, cube), -2.0);
+    let motion = app.world().resource::<LiveMotion>();
+    assert!(motion.timeline().is_empty());
+
+    let mut transform = app.world_mut().get_mut::<Transform>(cube);
+    transform.as_mut().unwrap().translation.x = 10.0;
+    cue(&mut app, 20.0);
+    updates(&mut app, 1);
+    assert_eq!(x(&app, cube), 12.5);
+    app.world_mut().despawn(cube);
+    updates(&mut app, 1);
+    let motion = app.world().resource::<LiveMotion>();
+    assert!(motion.timeline().is_empty());
+}
+
+#[test]
+fn a_recording_goes_frame_by_frame() {
+    // However long a frame takes to make.
+    let mut app = app(s(7));
+    let cube = app.world_mut().spawn(Transform::default()).id();
+    let timeline = BevyTimeline::new(slide(cube, 60.0));
+    app.world_mut().spawn((timeline, Player::recording(60)));
+    for frame in 1..=60 {
+        updates(&mut app, 1);
+        assert!((x(&app, cube) - frame as f32).abs() < 1e-4);
+    }
+}
+
+#[cfg(feature = "scene")]
+#[test]
+fn a_scene_plays_on_when_its_file_changes() {
+    use bevy_motiongfx::motiongfx_scene::prelude::*;
+
+    let file = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../examples/bevy_examples/assets/scenes/cube.mgx.json"
+    ));
+    let scene: Scene = serde_json::from_str(file).unwrap();
+    let mut app = app(ms(250));
+    let cube = SceneSubject::new("cube");
+    let cube =
+        app.world_mut().spawn((Transform::default(), cube)).id();
+    let mut scenes =
+        app.world_mut().resource_mut::<Assets<MotionScene>>();
+    let handle = scenes.add(MotionScene(scene));
+    let player =
+        app.world_mut().spawn(BevyScene::new(handle.clone())).id();
+    updates(&mut app, 2);
+    let problems = |app: &App| {
+        let scene = app.world().get::<BevyScene>(player).unwrap();
+        scene.timeline().problems().to_vec()
+    };
+    assert_eq!(problems(&app), []);
+    let before = x(&app, cube);
+    assert!(before > 0.0, "{before}");
+
+    let mut scenes =
+        app.world_mut().resource_mut::<Assets<MotionScene>>();
+    let mut scene = scenes.get_mut(&handle).unwrap();
+    let turn = Branch::act("cube", "Transform.rotation")
+        .to([0, 90, 0])
+        .ease(0.0, "linear");
+    let typo = Branch::act("cube", "Transform.scal").to([1, 1, 1]);
+    let ids = &mut Ids::new(1);
+    scene.insert(None, None, turn, ids).unwrap();
+    scene.insert(None, None, typo.id("typo"), ids).unwrap();
+    drop(scene);
+    updates(&mut app, 2);
+    assert!(x(&app, cube) > before);
+    let rotation =
+        app.world().get::<Transform>(cube).unwrap().rotation;
+    let expected = Quat::from_rotation_y(90_f32.to_radians());
+    assert!(rotation.angle_between(expected) < 1e-3);
+    let problems = problems(&app).into_iter().map(|p| p.to_string());
+    let expected = "`typo`: there is no field `Transform.scal`: did you \
+                    mean `Transform.scale`?";
+    assert_eq!(problems.collect::<Vec<_>>(), [expected]);
+}

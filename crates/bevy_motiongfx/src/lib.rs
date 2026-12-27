@@ -6,12 +6,9 @@ extern crate alloc;
 use bevy_app::prelude::*;
 use bevy_ecs::prelude::*;
 
-use crate::controller::ControllerPlugin;
-use crate::manager::MotionGfxManagerPlugin;
-
-pub mod controller;
 pub mod interpolation;
-pub mod manager;
+pub mod live;
+pub mod player;
 pub mod world;
 
 #[cfg(feature = "scene")]
@@ -20,15 +17,22 @@ pub mod scene;
 pub mod prelude {
     pub use motiongfx::prelude::*;
 
-    pub use crate::controller::{FixedRatePlayer, RealtimePlayer};
-    pub use crate::manager::{MotionGfxManager, TimelineId};
-    pub use crate::world::{BevyTimeline, BevyTimelineBuilder};
+    pub use crate::BevyMotionGfxPlugin;
+    pub use crate::live::LiveMotion;
+    pub use crate::player::{
+        BevyPlayhead, BevyTimeline, Clock, Player, SectionEnded,
+    };
+    pub use crate::world::BevyWorld;
 
     #[cfg(feature = "scene")]
-    pub use crate::scene::id::EntityUid;
+    pub use crate::scene::{
+        BevyScene, BevySceneRegistry, MotionScene, SceneSubject,
+    };
 }
 
 pub use motiongfx;
+#[cfg(feature = "scene")]
+pub use motiongfx_scene;
 
 pub struct BevyMotionGfxPlugin;
 
@@ -37,31 +41,26 @@ impl Plugin for BevyMotionGfxPlugin {
         app.configure_sets(
             PostUpdate,
             (
-                MotionGfxSystems::Controller,
+                MotionGfxSystems::Advance,
                 #[cfg(not(feature = "transform"))]
-                MotionGfxSystems::Sample,
+                MotionGfxSystems::Apply,
                 #[cfg(feature = "transform")]
-                MotionGfxSystems::Sample.before(
+                MotionGfxSystems::Apply.before(
                     bevy_transform::TransformSystems::Propagate,
                 ),
             )
                 .chain(),
         );
-
-        app.add_plugins((MotionGfxManagerPlugin, ControllerPlugin));
-
+        app.add_plugins((player::PlayerPlugin, live::LivePlugin));
         #[cfg(feature = "scene")]
-        {
-            app.add_plugins(scene::MotionGfxScenePlugin);
-            scene::value_pool::register_scene_values(app);
-        }
+        app.add_plugins(scene::ScenePlugin);
     }
 }
 
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub enum MotionGfxSystems {
-    /// [Controller](controller) update to the timeline.
-    Controller,
-    /// Sample keyframes and applies the value.
-    Sample,
+    /// Playheads go on.
+    Advance,
+    /// What timelines make of their fields is written.
+    Apply,
 }

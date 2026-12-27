@@ -110,14 +110,33 @@ impl<W: 'static> SceneRegistry<W> {
         S: Clone + ThreadSafe,
         T: Clone + Serialize + DeserializeOwned + ThreadSafe,
     {
-        let Field { path, interp, by } = field;
+        self.add_field_as(name, field, |value: T| value, T::clone)
+    }
+
+    /// Like [`Self::add_field`], with values that are written as `V`:
+    /// as what people and agents would write.
+    pub fn add_field_as<S, T, V>(
+        &mut self,
+        name: impl Into<String>,
+        field: Field<S, T>,
+        read: fn(V) -> T,
+        write: fn(&T) -> V,
+    ) -> &mut Self
+    where
+        W: SubjectSource<SubjectName, S>,
+        S: Clone + ThreadSafe,
+        T: Clone + ThreadSafe,
+        V: Serialize + DeserializeOwned + 'static,
+    {
+        let path = field.path;
         let entry = Entry {
             make: Box::new(move |node, motion| {
-                make(path, interp, by, node, motion)
+                make(&field, read, node, motion)
             }),
             read: Box::new(move |timeline, subject, at| {
                 let source: S = timeline.source_at(subject, at)?;
-                serde_json::to_value(path.lens.get_ref(&source)).ok()
+                let value = write(path.lens.get_ref(&source));
+                serde_json::to_value(value).ok()
             }),
         };
         self.fields.insert(name.into(), entry);
@@ -161,22 +180,23 @@ impl<W: 'static> SceneRegistry<W> {
     }
 }
 
-fn make<W, S, T>(
-    path: Path<S, T>,
-    interp: InterpFn<T>,
-    by: Option<fn(&T, &T) -> T>,
+fn make<W, S, T, V>(
+    field: &Field<S, T>,
+    read: fn(V) -> T,
     node: &Node,
     motion: Motion,
 ) -> Result<Fragment<W>, String>
 where
     W: SubjectSource<SubjectName, S> + 'static,
     S: Clone + ThreadSafe,
-    T: Clone + DeserializeOwned + ThreadSafe,
+    T: Clone + ThreadSafe,
+    V: DeserializeOwned,
 {
+    let Field { path, interp, by } = *field;
     let field = node.field.as_deref().unwrap_or_default();
     let subject = node.subject.clone().unwrap_or_else(|| "".into());
     let parse = |value: &Value| {
-        T::deserialize(value).map_err(|error| {
+        V::deserialize(value).map(read).map_err(|error| {
             alloc::format!(
                 "{value} is not a value of {field}: {error}"
             )

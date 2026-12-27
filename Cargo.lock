@@ -1376,11 +1376,9 @@ dependencies = [
  "bevy_reflect",
  "bevy_time",
  "bevy_transform",
- "indexmap",
  "motiongfx",
  "motiongfx_scene",
- "ron",
- "serde",
+ "serde_json",
  "tracing",
 ]
 
