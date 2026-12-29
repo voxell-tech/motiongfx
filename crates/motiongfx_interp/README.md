@@ -80,6 +80,11 @@ The `std` feature is on by default and uses the standard library's
 float intrinsics. With it disabled, the same math goes through
 [`libm`](https://crates.io/crates/libm) and the crate is `no_std`.
 
+What the standard library returns for a sine or a power depends on the
+platform. With the feature `deterministic` it is `libm` in any case,
+and the results are the same everywhere, bit by bit: for the
+simulation of a multiplayer game, or a recording of only its input.
+
 ## Join the community!
 
 You can join us on the [Voxell discord server](https://discord.gg/Mhnyp6VYEQ).

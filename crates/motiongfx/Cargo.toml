@@ -21,3 +21,6 @@ workspace = true
 [features]
 default = ["std"]
 std = ["motiongfx_interp/std"]
+# The same results on every platform, bit by bit: for a game's
+# simulation, or anything that is played back somewhere else.
+deterministic = ["motiongfx_interp/deterministic"]
