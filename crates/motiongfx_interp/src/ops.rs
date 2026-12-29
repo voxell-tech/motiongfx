@@ -75,13 +75,20 @@ pub fn exp(x: f32) -> f32 {
     libm::expf(x)
 }
 
-#[cfg(all(test, any(not(feature = "std"), feature = "deterministic")))]
+#[cfg(all(
+    test,
+    any(not(feature = "std"), feature = "deterministic")
+))]
 mod tests {
     use super::*;
 
     #[test]
     fn it_is_the_same_everywhere() {
-        let bits = [sin(1.3), cos(1.3), powf(2.0, 0.3), exp(-2.7)].map(f32::to_bits);
-        assert_eq!(bits, [1064741824, 1049163165, 1067292196, 1032430347]);
+        let bits = [sin(1.3), cos(1.3), powf(2.0, 0.3), exp(-2.7)]
+            .map(f32::to_bits);
+        assert_eq!(
+            bits,
+            [1064741824, 1049163165, 1067292196, 1032430347]
+        );
     }
 }

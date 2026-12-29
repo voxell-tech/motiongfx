@@ -36,7 +36,11 @@ const SPEED_OVER: Duration = Duration::from_millis(2);
 /// assert!(then.at(&down, ms(1002), f32::interp) > 5.0, "still going up");
 /// assert_eq!(then.at(&down, s(9), f32::interp), 0.0);
 /// ```
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize)
+)]
 pub struct Transition<T> {
     pub from: T,
     pub to: T,

@@ -14,6 +14,7 @@ repository.workspace = true
 motiongfx_interp = { workspace = true, default-features = false }
 field_path = { workspace = true }
 hashbrown = { workspace = true, features = ["default-hasher"] }
+serde = { workspace = true, features = ["derive"], optional = true }
 
 [lints]
 workspace = true
@@ -21,6 +22,8 @@ workspace = true
 [features]
 default = ["std"]
 std = ["motiongfx_interp/std"]
+# Transitions can be saved and sent.
+serde = ["dep:serde"]
 # The same results on every platform, bit by bit: for a game's
 # simulation, or anything that is played back somewhere else.
 deterministic = ["motiongfx_interp/deterministic"]

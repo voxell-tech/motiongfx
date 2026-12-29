@@ -226,7 +226,8 @@ An app with a state of its own, which it saves, sends to others or
 goes back to, has no use for a second one in a timeline. It keeps the
 `Clip` that has a value now and that clip's `Transition`: together
 they are the value at any time from its start on, and all that the
-next clip has to know to take over. With the feature `deterministic`
+next clip has to know to take over. The feature `serde` is for writing
+it down, and with the feature `deterministic`
 the results are the same on every platform, bit by bit.
 
 ## Officially Supported Backends
