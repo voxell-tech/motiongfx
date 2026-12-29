@@ -124,3 +124,39 @@ fn several_can_look_at_different_moments() {
     assert_eq!(x(0), vec3(5.0, 4.0, 0.0));
     assert_eq!(x(1), vec3(15.0, 4.0, 0.0));
 }
+
+/// Two branches move the same fields, each another one first: what is
+/// shown does not depend on which branch is listed first.
+#[test]
+fn parallel_branches_are_the_same_in_any_order() {
+    let to_ = |path: Path<Transform, f32>, value: f32| {
+        act(CUBE, path, to(value)).play::<World>(ms(500))
+    };
+    let x = path!(Transform.translation.x);
+    let y = path!(Transform.translation.y);
+    let gap = || Fragment::silent(ms(500));
+    let a = || [to_(x, 1.0), gap(), to_(y, 1.0)].ord_chain();
+    let b = || [to_(y, 2.0), gap(), to_(x, 2.0)].ord_chain();
+
+    for branches in [[a(), b()], [b(), a()]] {
+        let mut timeline = Timeline::from(branches.ord_all());
+        let mut world = world_starting_at(Vec3::default());
+        let mut playhead = Playhead::new();
+        for (time, x, y) in [
+            (250, 0.5, 1.0),
+            (750, 1.0, 2.0),
+            (1250, 1.5, 1.5),
+            (1500, 2.0, 1.0),
+            (250, 0.5, 1.0),
+        ] {
+            let place = cube_at(
+                &mut timeline,
+                &mut playhead,
+                &mut world,
+                ms(time),
+            );
+            assert_near(place.x, x);
+            assert_near(place.y, y);
+        }
+    }
+}
