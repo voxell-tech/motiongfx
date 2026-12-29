@@ -21,6 +21,7 @@ use crate::node::Node;
 #[derive(
     Clone, Debug, Default, PartialEq, Serialize, Deserialize,
 )]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[serde(default)]
 pub struct Scene {
     /// What fields are before anything moves them. Those that are not

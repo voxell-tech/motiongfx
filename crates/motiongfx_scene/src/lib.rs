@@ -8,10 +8,13 @@ pub mod edit;
 pub mod layout;
 pub mod motions;
 pub mod names;
+pub mod nested;
 pub mod node;
 mod order;
 pub mod registry;
 pub mod scene;
+#[cfg(feature = "schemars")]
+mod schema;
 pub mod timeline;
 
 /// How to write a scene and change it, for people and for agents: a
@@ -26,6 +29,7 @@ pub mod prelude {
     pub use crate::layout::{Layout, Placed, Problem};
     pub use crate::motions::Motions;
     pub use crate::names::{Ids, NodeId, SubjectName};
+    pub use crate::nested::Library;
     pub use crate::node::{Kind, MotionSpec, Node, RepeatSpec};
     pub use crate::registry::{Field, SceneRegistry};
     pub use crate::scene::Scene;

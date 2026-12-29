@@ -25,6 +25,11 @@ write it, change it together while it plays, and it is played by
   the file is ever lost.
 - **Plays on.** A [`SceneTimeline`] takes up a change where it is, and
   touches only the clips that are different.
+- **Made of others.** A scene can play other scenes, on whatever they
+  are to move there: [`Scene::expanded`].
+
+With the feature `schemars` a [`Scene`] has a JSON Schema, for editors
+and for agents that are held to one.
 
 ## Playing one
 
@@ -130,6 +135,8 @@ check its work without looking at a picture:
 [`SceneTimeline::value_at`]: timeline::SceneTimeline::value_at
 [`SubjectName`]: names::SubjectName
 [`Scene::apply`]: scene::Scene::apply
+[`Scene::expanded`]: scene::Scene::expanded
+[`Scene`]: scene::Scene
 [`Edit`]: edit::Edit
 [`Ids`]: names::Ids
 

@@ -141,8 +141,21 @@ fn write_details(text: &mut String, node: &Node) -> fmt::Result {
     if node.kind == Some(Kind::Flow) {
         write!(text, ", every {} s", node.every)?;
     }
+    if let Some(event) = &node.event {
+        write!(text, ", event {event}")?;
+        if let Some(data) = &node.data {
+            write!(text, " {data}")?;
+        }
+    }
     if node.stop {
         write!(text, ", stops")?;
+    }
+    if node.kind == Some(Kind::Scene) {
+        let scene = node.scene.as_deref().unwrap_or("?");
+        write!(text, ": {scene}")?;
+        if let Some(subject) = &node.subject {
+            write!(text, " in {subject}")?;
+        }
     }
     if node.kind != Some(Kind::Act) {
         return Ok(());
@@ -251,6 +264,16 @@ impl<'a> Placing<'a> {
             }
             Some(Kind::Act) => start.saturating_add(self.length(id)),
             Some(Kind::Pause) => self.shift(id, start, node.secs),
+            Some(Kind::Scene) => {
+                if let Some(scene) = &node.scene {
+                    let what = alloc::format!(
+                        "`{scene}` is no scene there is, or it plays \
+                         itself: nothing is played here"
+                    );
+                    self.report(id, what);
+                }
+                start
+            }
             Some(Kind::Mark) | None => start,
         };
         self.layout.nodes[nr].duration = end.saturating_sub(start);

@@ -124,6 +124,31 @@ impl Branch {
         Self::group(Kind::Mark, []).name(name)
     }
 
+    /// See [`Kind::Scene`].
+    pub fn scene(name: impl Into<String>) -> Self {
+        let mut scene = Self::group(Kind::Scene, []);
+        scene.node.scene = Some(name.into());
+        scene
+    }
+
+    /// What a [`Kind::Scene`] moves is in this.
+    pub fn within(mut self, subject: impl Into<SubjectName>) -> Self {
+        self.node.subject = Some(subject.into());
+        self
+    }
+
+    /// What the app is told when a mark is reached.
+    pub fn event(mut self, event: impl Into<String>) -> Self {
+        self.node.event = Some(event.into());
+        self
+    }
+
+    /// What it is told beside that.
+    pub fn data(mut self, data: impl Serialize) -> Self {
+        self.node.data = serde_json::to_value(data).ok();
+        self
+    }
+
     /// A mark where playing rests until someone goes on.
     pub fn stop() -> Self {
         let mut stop = Self::group(Kind::Mark, []);

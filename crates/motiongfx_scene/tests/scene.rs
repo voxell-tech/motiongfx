@@ -175,10 +175,10 @@ fn what_makes_no_sense_is_named_and_kept() {
         "`good`: only a chain, all, any or flow can have something in \
          it: what is in this one is not played",
         "`kind`: `kind` has to be one of chain, all, any, flow, act, \
-         pause and mark, and is \"chian\"",
+         pause, mark and scene, and is \"chian\"",
         "`lost`: it is in `gone`, which does not exist: it is not played",
         "`none`: it has no `kind`, which is one of chain, all, any, \
-         flow, act, pause and mark",
+         flow, act, pause, mark and scene",
         "`spring`: the curve linear needs a time: \
          {\"secs\": 1, \"ease\": \"linear\"}",
         "`time`: `secs` has to be a number of seconds, and is \"long\"",

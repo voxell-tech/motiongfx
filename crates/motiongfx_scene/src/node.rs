@@ -13,6 +13,7 @@ use crate::names::{NodeId, SubjectName};
 #[derive(
     Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize,
 )]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum Kind {
     /// Plays what is in it one after another.
@@ -30,6 +31,10 @@ pub enum Kind {
     Pause,
     /// A named moment.
     Mark,
+    /// Plays another scene: see [`Scene::expanded`].
+    ///
+    /// [`Scene::expanded`]: crate::scene::Scene::expanded
+    Scene,
 }
 
 impl Kind {
@@ -56,7 +61,8 @@ impl Kind {
                 "alternate",
             ],
             Self::Pause => &["secs"],
-            Self::Mark => &["stop"],
+            Self::Mark => &["event", "data", "stop"],
+            Self::Scene => &["scene", "subject"],
         }
     }
 }
@@ -71,6 +77,7 @@ impl fmt::Display for Kind {
             Self::Act => "act",
             Self::Pause => "pause",
             Self::Mark => "mark",
+            Self::Scene => "scene",
         })
     }
 }
@@ -78,6 +85,7 @@ impl fmt::Display for Kind {
 /// How an act gets to its value. Without one it is a spring that does
 /// not overshoot.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[serde(untagged)]
 pub enum MotionSpec {
     /// A spring by its name: `"smooth"`, `"snappy"`, `"bouncy"`, or
@@ -105,6 +113,7 @@ impl From<&str> for MotionSpec {
 #[derive(
     Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize,
 )]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[serde(untagged)]
 pub enum RepeatSpec {
     Times(u32),
@@ -119,6 +128,7 @@ impl RepeatSpec {
 #[derive(
     Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize,
 )]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum Forever {
     Forever,
@@ -165,8 +175,17 @@ pub struct Node {
     pub every: f64,
     /// How long a pause is.
     pub secs: f64,
+    /// What the app is told when a mark is reached. What it does then
+    /// is up to the app: it plays a sound, or changes a slide.
+    pub event: Option<String>,
+    /// What it is told beside that.
+    pub data: Option<Value>,
     /// Whether playing rests at a mark until someone goes on.
     pub stop: bool,
+
+    /// The scene that is played, by its name in the app. What it moves
+    /// is in [`Self::subject`], if there is one.
+    pub scene: Option<String>,
 
     /// What is in the file and is none of the above.
     pub rest: Map<String, Value>,
@@ -222,7 +241,8 @@ macro_rules! properties {
 }
 
 properties! {
-    "kind" kind "one of chain, all, any, flow, act, pause and mark",
+    "kind" kind "one of chain, all, any, flow, act, pause, mark and \
+        scene",
     "in" parent "the id of a node",
     "order" order "a text",
     "delay" delay "a number of seconds",
@@ -237,7 +257,10 @@ properties! {
     "alternate" alternate "true or false",
     "every" every "a number of seconds",
     "secs" secs "a number of seconds",
+    "event" event "the name of an event",
+    "data" data "a value",
     "stop" stop "true or false",
+    "scene" scene "the name of a scene",
 }
 
 impl Node {
@@ -285,6 +308,17 @@ impl Node {
                     "`{name}` has no effect in a node of kind {kind}"
                 ));
             }
+        }
+        if kind == Kind::Scene && self.scene.is_none() {
+            problems.push("it has no `scene`".to_string());
+        }
+        if kind == Kind::Mark
+            && self.data.is_some()
+            && self.event.is_none()
+        {
+            problems.push(
+                "`data` has no effect without an `event`".to_string(),
+            );
         }
         if kind == Kind::Act {
             if self.subject.is_none() {

@@ -14,10 +14,13 @@ motiongfx = { workspace = true }
 serde = { workspace = true, features = ["derive", "alloc"] }
 serde_json = { workspace = true, features = ["alloc"] }
 hashbrown = { workspace = true, features = ["default-hasher"] }
+schemars = { workspace = true, optional = true }
 
 [features]
 default = ["std"]
 std = ["serde/std", "serde_json/std", "motiongfx/std"]
+# The JSON Schema of a scene.
+schemars = ["dep:schemars", "std"]
 
 [lints]
 workspace = true

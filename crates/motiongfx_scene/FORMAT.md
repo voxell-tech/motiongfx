@@ -83,7 +83,22 @@ A `pause` is nothing for `secs`: a rest, or the place of something
 still to be made, with a `name` that says what.
 
 A `mark` is a named moment. With `"stop": true` playing rests there
-until someone goes on, like the slides of a talk.
+until someone goes on, like the slides of a talk. With an `event` the
+app is told when it is reached, and what is in `data` with it: what
+happens then is up to the app, such as a sound.
+
+## Other scenes
+
+A `scene` plays another one, whose name is in `scene`. With a `subject`
+the subjects of that scene are parts of it: a scene in which a `leaf`
+turns opens the `left-door` and the `right-door`.
+
+```json
+{ "kind": "scene", "scene": "opens", "subject": "left-door" }
+```
+
+It takes as long as the other scene does. What that one has on its
+stage is set as it starts.
 
 ## Changing one
 
