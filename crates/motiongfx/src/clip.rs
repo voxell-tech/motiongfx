@@ -27,6 +27,12 @@ pub enum Motion {
     Spring(Spring),
 }
 
+impl From<Spring> for Motion {
+    fn from(spring: Spring) -> Self {
+        Self::Spring(spring)
+    }
+}
+
 impl Motion {
     pub fn duration(&self) -> Duration {
         match self {

@@ -14,6 +14,7 @@ mod store;
 pub mod subject;
 pub mod time;
 pub mod timeline;
+pub mod transition;
 pub mod world;
 
 pub use field_path;
@@ -39,6 +40,7 @@ pub mod prelude {
     pub use crate::subject::SubjectId;
     pub use crate::time::{cs, ms, ns, s};
     pub use crate::timeline::{Marker, Timeline};
+    pub use crate::transition::Transition;
     pub use crate::world::SubjectSource;
 }
 

@@ -14,6 +14,7 @@ use crate::ThreadSafe;
 use crate::act::Action;
 use crate::clip::{Clip, ClipId};
 use crate::playhead::Moment;
+use crate::transition::Transition;
 
 /// What a clip does to a field of `S`, whatever the field's type.
 pub(crate) trait Body<S>: ThreadSafe {
@@ -32,19 +33,11 @@ pub(crate) struct Speed<'a, S> {
     pub ahead: f32,
 }
 
-struct Values<T> {
-    first: T,
-    last: T,
-    /// Where the speed at its start would have taken the field, a
-    /// given time after ([`Motion::lead`](crate::clip::Motion::lead)).
-    lead: Option<T>,
-}
-
 pub(crate) struct TypedBody<S, T, F> {
     lens: Lens<S, T>,
     action: F,
     interp: InterpFn<T>,
-    values: Option<Values<T>>,
+    transition: Option<Transition<T>>,
 }
 
 impl<S, T, F> TypedBody<S, T, F> {
@@ -57,7 +50,7 @@ impl<S, T, F> TypedBody<S, T, F> {
             lens: path.lens,
             action,
             interp,
-            values: None,
+            transition: None,
         }
     }
 }
@@ -70,8 +63,8 @@ where
 {
     fn bake(&mut self, source: &S, speed: Option<Speed<'_, S>>) {
         let first = self.lens.get_ref(source).clone();
-        self.values = Some(Values {
-            last: (self.action)(&first),
+        self.transition = Some(Transition {
+            to: (self.action)(&first),
             lead: speed.map(|speed| {
                 (self.interp)(
                     self.lens.get_ref(speed.before),
@@ -79,32 +72,15 @@ where
                     speed.ahead,
                 )
             }),
-            first,
+            from: first,
         });
     }
 
     fn write(&self, clip: &Clip, at: Duration, source: &mut S) {
-        let Some(Values { first, last, lead }) = &self.values else {
+        let Some(transition) = &self.transition else {
             return;
         };
-        let phase = clip.phase(at);
-        let lead = lead.as_ref().filter(|_| phase.is_first);
-        let (to_last, to_lead) =
-            clip.motion.weights(phase.progress, lead.is_some());
-        // Exact at both ends, whatever the curve's rounding.
-        let is_there = |share: f32| (to_last - share).abs() < 1e-4;
-        let value = if phase.progress == 1.0 && is_there(1.0) {
-            last.clone()
-        } else if phase.progress == 0.0 && is_there(0.0) {
-            first.clone()
-        } else if let Some(lead) = lead {
-            // The share of three points, as two steps between two.
-            let near =
-                (self.interp)(first, last, to_last / (1.0 - to_lead));
-            (self.interp)(&near, lead, to_lead)
-        } else {
-            (self.interp)(first, last, to_last)
-        };
+        let value = transition.at(clip, at, self.interp);
         *self.lens.get_mut(source) = value;
     }
 }

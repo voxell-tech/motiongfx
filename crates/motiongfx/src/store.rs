@@ -15,10 +15,8 @@ use crate::clip::{Clip, ClipId};
 use crate::lane::{Changed, Key, Lane, Placed, Speed, is_aliasing};
 use crate::playhead::{Moment, Scratch, Seen};
 use crate::subject::SubjectId;
+use crate::transition::Sides;
 use crate::world::SubjectSource;
-
-/// What a speed is measured over, to each side of a moment.
-const SPEED_OVER: Duration = Duration::from_millis(2);
 
 /// Where a clip is.
 #[derive(Clone, Copy)]
@@ -274,20 +272,15 @@ impl<I, S: Clone + ThreadSafe> Subject<I, S> {
                 .filter(runs)
                 .map(|placed| placed.clip.start)
                 .min();
-            let motion = self.lanes[nr].clips[at].clip.motion;
+            let clip = &self.lanes[nr].clips[at].clip;
             let sides =
-                motion.lead().zip(since).map(|(lead, since)| {
-                    let before =
-                        start.saturating_sub(SPEED_OVER).max(since);
-                    let after = start.saturating_add(SPEED_OVER);
-                    let mut sources =
-                        (source.clone(), source.clone());
-                    show(before, &mut sources.0);
-                    show(after, &mut sources.1);
-                    let span = (after - before).as_secs_f64();
-                    let ahead = (start - before + lead).as_secs_f64();
-                    (sources, (ahead / span) as f32)
-                });
+                since.and_then(|since| Sides::of(clip, since));
+            let sides = sides.map(|sides| {
+                let mut sources = (source.clone(), source.clone());
+                show(sides.before, &mut sources.0);
+                show(sides.after, &mut sources.1);
+                (sources, sides.ahead)
+            });
             let speed =
                 sides.as_ref().map(|(sources, ahead)| Speed {
                     before: &sources.0,
