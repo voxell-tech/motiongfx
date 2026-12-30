@@ -173,7 +173,9 @@ impl Playhead {
         self
     }
 
-    /// Goes forward, as far as the end of the section.
+    /// Goes forward, as far as the end of the section. The last one
+    /// has none while something in it repeats until something takes
+    /// over.
     pub fn advance<W: 'static>(
         &mut self,
         timeline: &Timeline<W>,
@@ -185,9 +187,13 @@ impl Playhead {
         }
         let to = at.time.saturating_add(by);
         let stop = timeline.stops().find(|stop| *stop > at.time);
+        let end = timeline.duration();
         self.seek(match stop {
             Some(stop) if to >= stop => Moment::before(stop),
-            _ => to.min(timeline.duration().max(at.time)).into(),
+            _ if to > end && timeline.is_at_rest_from(end) => {
+                end.max(at.time).into()
+            }
+            _ => to.into(),
         })
     }
 
@@ -239,13 +245,16 @@ impl Playhead {
         self.moment().is_before || self.is_at_end(timeline)
     }
 
-    /// Whether it rests at the end of the timeline.
+    /// Whether it rests at the end of the timeline, with nothing that
+    /// goes on after it.
     pub fn is_at_end<W: 'static>(
         &self,
         timeline: &Timeline<W>,
     ) -> bool {
         let at = self.moment();
-        !at.is_before && at.time >= timeline.duration()
+        !at.is_before
+            && at.time >= timeline.duration()
+            && timeline.is_at_rest_from(at.time)
     }
 
     /// Writes every field the next time, for a world that was made

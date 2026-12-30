@@ -160,3 +160,27 @@ fn parallel_branches_are_the_same_in_any_order() {
         }
     }
 }
+
+/// It has no end to rest at, until something takes over.
+#[test]
+fn a_playhead_goes_on_while_something_repeats_forever() {
+    let pulse = act(CUBE, path!(Transform.translation.x), to(10.0))
+        .with_repeat(Repeat::forever().alternating())
+        .play(s(1));
+    let mut timeline = Timeline::from(pulse);
+    let mut world = world_starting_at(Vec3::default());
+    let mut playhead = Playhead::new();
+    let mut shown = [0.0; 6];
+    for x in &mut shown {
+        playhead.advance(&timeline, ms(500));
+        timeline.apply(&mut playhead, &mut world);
+        *x = world.subjects[&CUBE].translation.x;
+    }
+    assert_eq!(shown, [5.0, 10.0, 5.0, 0.0, 5.0, 10.0]);
+    assert!(!playhead.is_at_end(&timeline));
+
+    timeline.insert(s(4), move_x(0.0));
+    playhead.advance(&timeline, s(60));
+    assert_eq!(playhead.time(), s(5));
+    assert!(playhead.is_at_end(&timeline));
+}
