@@ -56,16 +56,17 @@ timeline.apply(playhead.seek(ms(500)), world);
 | `curr_time`, `curr_index` | `Playhead::time`, `section` |
 | `is_track_end`, `is_complete` | `Playhead::is_at_section_end`, `is_at_end` |
 | `ActionId` | `ClipId`, which `Timeline::insert` returns |
-| `conflicts()`, the `diagnostics` feature | Gone, see below. |
+| `conflicts()`, the `diagnostics` feature | `PlacedClip::taken_over_at`, see below. |
 | `time::Range` | Gone. |
 | The `tracing` feature | Gone. Take it out of `features` in your `Cargo.toml`. |
 
 One thing plays in another way than before, without an error: two clips
 on the same field at the same time. The one that was written first was
-dropped. Now a clip has its field until the next one starts, and that one
-takes over from where the field is. If its curve starts at rest, like
-`ease_in_out`, or if it is a spring, it also goes on at the speed the
-field has there. One clip after another, as in a chain, plays as it did.
+dropped. Now a clip has its field until the next one starts, and that
+one takes over from where the field is. `Timeline::clips` says of each
+clip when that is. If its curve starts at rest, like `ease_in_out`, or
+if it is a spring, it also goes on at the speed the field has there. One
+clip after another, as in a chain, plays as it did.
 
 ### Bevy
 

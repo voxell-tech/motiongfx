@@ -436,6 +436,27 @@ impl<I, S: Clone + ThreadSafe> Subject<I, S> {
         next.min().unwrap_or(Duration::MAX)
     }
 
+    /// The clip of `lane` at `at`, as others see it.
+    fn info_of(
+        &self,
+        lane: &Lane<S>,
+        at: usize,
+        fields: &[FieldOf<S>],
+    ) -> Info {
+        let placed = &lane.clips[at];
+        let next = lane.clips.get(at + 1).map(Placed::start);
+        let next = next
+            .unwrap_or(Duration::MAX)
+            .min(self.covered_from(lane, placed));
+        Info {
+            id: placed.id,
+            clip: *placed.clip(),
+            order: placed.order,
+            field: fields[lane.field as usize].field,
+            taken_over_at: (next < placed.end()).then_some(next),
+        }
+    }
+
     /// Works out the values of every clip that a change can have an
     /// effect on: those that start after it, on the fields it touches.
     fn bake(&mut self, revision: u64, todo: &mut Todo) {
@@ -747,13 +768,6 @@ pub(crate) trait Store<W>: Any + ThreadSafe {
     fn place_of(&self, id: &dyn Any) -> Option<usize>;
 }
 
-impl<I: SubjectId, S: Clone + ThreadSafe> SourceStore<I, S> {
-    fn lanes(&self) -> impl Iterator<Item = &Lane<S>> {
-        let subjects = self.subjects.iter().flatten();
-        subjects.flat_map(|subject| &subject.lanes)
-    }
-}
-
 /// Every lane, with the number of its subject.
 fn lanes_mut<I, S>(
     subjects: &mut [Option<Subject<I, S>>],
@@ -762,20 +776,6 @@ fn lanes_mut<I, S>(
         let lanes = subject.iter_mut().flat_map(|s| &mut s.lanes);
         lanes.map(move |lane| (nr, lane))
     })
-}
-
-impl<I: SubjectId, S: Clone + ThreadSafe> SourceStore<I, S> {
-    fn info_of(&self, lane: &Lane<S>, at: usize) -> Info {
-        let placed = &lane.clips[at];
-        let next = lane.clips.get(at + 1).map(Placed::start);
-        Info {
-            id: placed.id,
-            clip: *placed.clip(),
-            order: placed.order,
-            field: self.fields[lane.field as usize].field,
-            taken_over_at: next.filter(|at| *at < placed.end()),
-        }
-    }
 }
 
 impl<W, I, S> Store<W> for SourceStore<I, S>
@@ -920,13 +920,15 @@ where
         let lane = &subject.lanes[at.lane as usize];
         let at =
             lane.clips.iter().position(|placed| placed.id == id)?;
-        Some(self.info_of(lane, at))
+        Some(subject.info_of(lane, at, &self.fields))
     }
 
     fn for_each(&self, call: &mut dyn FnMut(Info)) {
-        for lane in self.lanes() {
-            for at in 0..lane.clips.len() {
-                call(self.info_of(lane, at));
+        for subject in self.subjects.iter().flatten() {
+            for lane in &subject.lanes {
+                for at in 0..lane.clips.len() {
+                    call(subject.info_of(lane, at, &self.fields));
+                }
             }
         }
     }

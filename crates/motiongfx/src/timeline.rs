@@ -36,8 +36,11 @@ pub struct PlacedClip {
     /// order takes over from the other.
     pub order: u64,
     pub field: UntypedField,
-    /// When the next clip on its field starts, if that is before this
-    /// one is done.
+    /// When a later clip takes its whole field over, if that is
+    /// before this one is done. For a clip on `position.x` that can
+    /// be one on `position` as well. Of a clip on `position`, one on
+    /// `position.x` takes over only that part, which is not told
+    /// here: the rest of it goes on.
     pub taken_over_at: Option<Duration>,
 }
 

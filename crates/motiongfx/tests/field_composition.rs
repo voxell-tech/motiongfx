@@ -1,6 +1,9 @@
 //! Clips on a field and on a part of it: whichever starts later has
 //! what they share, and goes on from what the other made of it.
 
+use std::time::Duration;
+
+use motiongfx::fragment::delay;
 use motiongfx::prelude::*;
 
 mod common;
@@ -69,4 +72,50 @@ fn a_part_takes_over_only_what_it_moves() {
         assert_eq!(show(times), vec3(10.0, 7.0, 7.0));
     }
     assert_eq!(show(&[3500, 500]), vec3(1.0, 1.0, 1.0));
+}
+
+/// When each clip has none of its field any more.
+fn taken_over_at(clips: Vec<Fragment<World>>) -> Vec<Option<u64>> {
+    let timeline = Timeline::from(clips.ord_all());
+    let clips = timeline.clips().into_iter();
+    let millis = |at: Duration| at.as_millis() as u64;
+    clips
+        .map(|placed| placed.taken_over_at.map(millis))
+        .collect()
+}
+
+/// A clip on `translation.x` ends with the next one that has all of
+/// `x`, on whichever field that is.
+#[test]
+fn a_clip_knows_when_all_of_its_field_is_taken_over() {
+    let one = vec3(1.0, 1.0, 1.0);
+    let x = |from: u64, secs: u64| delay(s(from), only_x(1.0, secs));
+    let xyz = |from: u64, secs: u64| delay(s(from), whole(one, secs));
+    assert_eq!(
+        taken_over_at(vec![x(0, 4), xyz(2, 1)]),
+        [Some(2000), None]
+    );
+    // The first of both.
+    let both = vec![x(0, 9), xyz(2, 1), x(3, 1), xyz(5, 1)];
+    assert_eq!(taken_over_at(both), [Some(2000), None, None, None]);
+    let both = vec![x(0, 9), x(2, 9), xyz(3, 1)];
+    assert_eq!(taken_over_at(both), [Some(2000), Some(3000), None]);
+    // It was done by then.
+    assert_eq!(taken_over_at(vec![x(0, 2), xyz(2, 1)]), [None, None]);
+    // One that starts with it has its field from the beginning.
+    assert_eq!(
+        taken_over_at(vec![x(0, 2), xyz(0, 1)]),
+        [Some(0), None]
+    );
+    assert_eq!(taken_over_at(vec![xyz(0, 2), x(0, 1)]), [None, None]);
+}
+
+/// The rest of the whole goes on.
+#[test]
+fn a_clip_is_not_taken_over_by_one_on_a_part_of_its_field() {
+    let whole = whole(vec3(8.0, 8.0, 8.0), 4);
+    let x = delay(s(1), only_x(1.0, 1));
+    let y = act(CUBE, path!(Transform.translation.y), to(1.0));
+    let y = delay(s(2), y.play(s(1)));
+    assert_eq!(taken_over_at(vec![whole, x, y]), [None; 3]);
 }
