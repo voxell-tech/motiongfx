@@ -582,3 +582,73 @@ fn a_released_subject_goes_from_what_the_world_made_of_it() {
     go(&mut live, &mut world, ms(100));
     assert!(live.timeline().is_empty());
 }
+
+/// What moves one field of a subject does not keep the world from
+/// moving another one.
+#[test]
+fn a_cue_goes_from_where_the_world_moved_that_field() {
+    let mut world = world_starting_at(Vec3::default());
+    let mut live = LiveTimeline::<World>::new();
+    let mut playhead = Playhead::new();
+    let mut frame = |live: &mut LiveTimeline<World>,
+                     world: &mut World,
+                     by: Duration| {
+        live.advance(by);
+        live.apply(&mut playhead, world);
+        live.release(world);
+    };
+    let pulse = act(CUBE, path!(Transform.scale), to(2.0))
+        .with_repeat(Repeat::forever().alternating());
+    live.cue(pulse.play(s(1)));
+    frame(&mut live, &mut world, ms(500));
+
+    // One field, then all that it is a part of, with another part of
+    // it still on its way.
+    let hop = |live: &mut LiveTimeline<World>, x| {
+        let to_there =
+            act(CUBE, path!(Transform.translation.x), by(x));
+        live.cue(to_there.play(s(1)));
+    };
+    for from in [100.0, 300.0] {
+        let cube = world.subjects.get_mut(&CUBE).unwrap();
+        cube.translation.x = from;
+        hop(&mut live, 5.0);
+        frame(&mut live, &mut world, ms(500));
+        let x = world.subjects[&CUBE].translation.x;
+        assert_near(x, from + 2.5);
+        frame(&mut live, &mut world, ms(500));
+        assert_near(world.subjects[&CUBE].translation.x, from + 5.0);
+    }
+    hop(&mut live, 10.0);
+    frame(&mut live, &mut world, ms(500));
+    let cube = world.subjects.get_mut(&CUBE).unwrap();
+    (cube.translation.y, cube.translation.z) = (7.0, 8.0);
+    let whole = act(
+        CUBE,
+        path!(Transform.translation),
+        to(vec3(0.0, 0.0, 0.0)),
+    );
+    live.cue(whole.play(s(1)));
+    frame(&mut live, &mut world, Duration::ZERO);
+    assert_eq!(
+        world.subjects[&CUBE].translation,
+        vec3(310.0, 7.0, 8.0)
+    );
+    frame(&mut live, &mut world, ms(500));
+    assert_eq!(
+        world.subjects[&CUBE].translation,
+        vec3(155.0, 3.5, 4.0)
+    );
+
+    // One that is planned starts from where the field is by then.
+    frame(&mut live, &mut world, ms(500));
+    let up = act(CUBE, path!(Transform.translation.y), by(1.0));
+    live.cue_at(live.now() + s(1), up.play(s(1)));
+    for y in [20.0, 30.0] {
+        world.subjects.get_mut(&CUBE).unwrap().translation.y = y;
+        frame(&mut live, &mut world, ms(500));
+        assert_eq!(world.subjects[&CUBE].translation.y, y);
+    }
+    frame(&mut live, &mut world, ms(500));
+    assert_near(world.subjects[&CUBE].translation.y, 30.5);
+}

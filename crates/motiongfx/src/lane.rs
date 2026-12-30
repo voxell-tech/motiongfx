@@ -240,6 +240,9 @@ pub(crate) struct Lane<S> {
     /// Whether what its first clip took over from is forgotten. The
     /// clip keeps the value and the speed that it started with.
     pub is_settled: bool,
+    /// Whether none of its clips had started when its subject was
+    /// released: the world moves the field.
+    pub is_free: bool,
     /// By [`Placed::key`].
     pub clips: Vec<Placed<S>>,
     /// The other lanes of the subject with a part of the same field.

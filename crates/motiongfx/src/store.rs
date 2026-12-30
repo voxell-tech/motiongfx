@@ -33,6 +33,9 @@ struct Subject<I, S> {
     /// Its source as it was when its first clip was added: what a
     /// field is before its first clip starts.
     baseline: Option<S>,
+    /// Whether something else may have moved its free fields since the
+    /// baseline was captured.
+    is_released: bool,
     lanes: Vec<Lane<S>>,
     /// Whether two of its lanes have a part of the same field.
     is_overlapping: bool,
@@ -108,7 +111,7 @@ pub(crate) struct SourceStore<I, S> {
     changes: Changes,
     /// The subjects to bake.
     dirty: Vec<usize>,
-    /// The subjects without a baseline.
+    /// The subjects that need a baseline, or a new one.
     new: Vec<usize>,
     /// The places without a subject.
     free: Vec<usize>,
@@ -154,6 +157,7 @@ impl<I: SubjectId, S: Clone + ThreadSafe> SourceStore<I, S> {
                 self.subjects[at] = Some(Subject {
                     id,
                     baseline: None,
+                    is_released: false,
                     lanes: Vec::new(),
                     is_overlapping: false,
                 });
@@ -172,8 +176,12 @@ impl<I: SubjectId, S: Clone + ThreadSafe> SourceStore<I, S> {
         placed: Placed<S>,
     ) {
         self.dirty.push(subject);
-        if let Some(subject) = &mut self.subjects[subject] {
-            subject.lanes[lane].insert(placed);
+        if let Some(to) = &mut self.subjects[subject] {
+            let lane = &mut to.lanes[lane];
+            if to.is_released && lane.is_free {
+                self.new.push(subject);
+            }
+            lane.insert(placed);
         }
     }
 
@@ -184,6 +192,7 @@ impl<I: SubjectId, S: Clone + ThreadSafe> SourceStore<I, S> {
         self.dirty.push(at);
         if let Some(subject) = &mut self.subjects[at] {
             subject.baseline = Some(source);
+            subject.is_released = false;
             for lane in &mut subject.lanes {
                 lane.mark_dirty(Duration::ZERO);
             }
@@ -247,6 +256,9 @@ impl<I: SubjectId, S: Clone + ThreadSafe> SourceStore<I, S> {
             let clip = lane.nr_at(to);
             let now = lane.still(clip, to);
             still = still.merge(now);
+            if subject.is_released && lane.is_free && clip.is_none() {
+                continue;
+            }
             if (now == Still::NEVER && is_another_time)
                 || seen
                     .is_none_or(|seen| lane.has_moved(clip, seen, to))
@@ -310,6 +322,7 @@ impl<I, S: Clone + ThreadSafe> Subject<I, S> {
             self.lanes.push(Lane {
                 field: field as u32,
                 is_settled: false,
+                is_free: true,
                 clips: Vec::new(),
                 aliases,
                 dirty_from: None,
@@ -320,10 +333,21 @@ impl<I, S: Clone + ThreadSafe> Subject<I, S> {
         })
     }
 
-    /// When its first clip does.
-    fn starts(&self) -> Duration {
-        let first = self.lanes.iter().filter_map(|l| l.clips.first());
-        first.map(Placed::start).min().unwrap_or(Duration::MAX)
+    /// Takes `source` for what its free fields are.
+    fn renew(&mut self, source: &S, fields: &[FieldOf<S>]) {
+        let mut baseline = source.clone();
+        for lane in &mut self.lanes {
+            if let Some(old) = &self.baseline
+                && !lane.is_free
+            {
+                let field = &fields[lane.field as usize];
+                field.lens.copy(old, &mut baseline);
+            } else if let Some(first) = lane.clips.first() {
+                lane.mark_dirty(first.start());
+            }
+        }
+        self.baseline = Some(baseline);
+        self.is_released = false;
     }
 
     fn times(&self) -> Times {
@@ -485,14 +509,17 @@ impl<I, S: Clone + ThreadSafe> Subject<I, S> {
 
     /// Adds the lanes that share a part of their field with one in
     /// `writes`: what is written over a part of another field puts
-    /// that part out of place, until the field is written again. In
-    /// the order in which they take over from each other.
+    /// that part out of place, until the field is written again. One
+    /// without a clip then is nowhere over another. In the order in
+    /// which they take over from each other.
     fn add_aliases(&self, to: Moment, writes: &mut Vec<Write>) {
         let mut next = 0;
         while let Some(&Write { lane, .. }) = writes.get(next) {
             for &nr in &self.lanes[lane].aliases {
-                if writes.iter().all(|write| write.lane != nr) {
-                    let clip = self.lanes[nr].nr_at(to);
+                let clip = self.lanes[nr].nr_at(to);
+                if clip.is_some()
+                    && writes.iter().all(|write| write.lane != nr)
+                {
                     writes.push(Write { lane: nr, clip });
                 }
             }
@@ -673,15 +700,16 @@ where
             let Some(subject) = &mut self.subjects[at] else {
                 return false;
             };
-            if subject.baseline.is_none() {
-                subject.baseline =
-                    world.get_source(subject.id.clone()).cloned();
-                if subject.baseline.is_some() {
-                    self.dirty.push(at);
-                    is_new = true;
-                }
+            if subject.baseline.is_some() && !subject.is_released {
+                return false;
             }
-            subject.baseline.is_none()
+            let source = world.get_source(subject.id.clone());
+            if let Some(source) = source {
+                subject.renew(source, &self.fields);
+                self.dirty.push(at);
+                is_new = true;
+            }
+            source.is_none()
         });
         Captured {
             is_new,
@@ -863,11 +891,17 @@ where
             {
                 let id = subject.id.clone();
                 released.extend(self.remove_subject(&id));
-            } else if subject.starts() > at {
-                subject.baseline = None;
-                for lane in &mut subject.lanes {
-                    lane.mark_dirty(Duration::ZERO);
-                }
+                continue;
+            }
+            subject.is_released = true;
+            let mut is_waiting = false;
+            for lane in &mut subject.lanes {
+                let first = lane.clips.first();
+                lane.is_free = first.is_none_or(|p| p.start() > at);
+                is_waiting |= lane.is_free && first.is_some();
+            }
+            if is_waiting {
+                // It starts from what its field is by then.
                 self.new.push(nr);
             }
         }
