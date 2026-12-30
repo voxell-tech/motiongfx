@@ -149,6 +149,7 @@ impl<W: 'static> Timeline<W> {
         let end = at.saturating_add(fragment.duration());
         self.reserved = self.reserved.max(end);
         self.changed();
+        self.locations.reserve(fragment.clips.len());
         let clips = fragment.clips.into_iter();
         let ids = clips.map(|(mut clip, body)| {
             clip.start = clip.start.saturating_add(at);

@@ -59,16 +59,17 @@ impl<W> Fragment<W> {
     }
 
     /// Adds the clips of `other`, with their times counted from `at`.
-    fn append(&mut self, at: Duration, other: Self) {
-        self.clips.extend(other.clips.into_iter().map(
-            |(mut clip, body)| {
-                clip.start = clip.start.saturating_add(at);
-                clip.stops_at = clip
-                    .stops_at
-                    .map(|stops_at| stops_at.saturating_add(at));
-                (clip, body)
-            },
-        ));
+    fn append(&mut self, at: Duration, mut other: Self) {
+        for (clip, _) in &mut other.clips {
+            clip.start = clip.start.saturating_add(at);
+            clip.stops_at =
+                clip.stops_at.map(|time| time.saturating_add(at));
+        }
+        if self.clips.is_empty() {
+            self.clips = other.clips;
+        } else {
+            self.clips.append(&mut other.clips);
+        }
     }
 
     /// The fragments, each from where `start` puts it, given its
