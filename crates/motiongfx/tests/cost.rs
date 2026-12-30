@@ -13,9 +13,9 @@ thread_local! {
     static VALUES: Cell<usize> = const { Cell::new(0) };
 }
 
-fn counted(progress: f32) -> f32 {
+fn counted(value: f32) -> f32 {
     VALUES.set(VALUES.get() + 1);
-    progress
+    value
 }
 
 /// Counts how often it is asked for a subject.
@@ -140,4 +140,35 @@ fn what_is_at_rest_is_left_alone() {
         let counts = (after.0 - before.0, after.1 - before.1);
         assert_eq!(counts, (moving, moving), "at {time} s");
     }
+}
+
+/// As all that come later are, when one is put before them.
+#[test]
+fn a_clip_with_another_number_is_left_alone() {
+    let mut world = World::new();
+    let up = |_| act(7, path!(f32), |x| counted(*x) + 1.0).play(s(1));
+    let mut timeline = Timeline::new();
+    let ids = timeline.insert(s(0), (0..100).map(up).ord_chain());
+    let mut playhead = Playhead::new();
+    timeline.apply(playhead.seek(ms(50_500)), &mut world);
+
+    let mut renumber = |by: u64| {
+        world.asked.set(0);
+        VALUES.set(0);
+        for (nr, id) in ids.iter().enumerate() {
+            timeline.set_order(*id, nr as u64 + by);
+        }
+        timeline.apply(&mut playhead, &mut world);
+        (world.asked.get(), VALUES.get())
+    };
+    assert_eq!(renumber(1), (0, 0));
+    assert_eq!(renumber(1000), (0, 0));
+
+    // What it takes over from is another one now.
+    timeline.move_to(ids[50], s(49));
+    timeline.set_order(ids[50], 0);
+    VALUES.set(0);
+    timeline.apply(&mut playhead, &mut world);
+    assert_eq!(VALUES.get(), 51);
+    assert_eq!(world.subjects[7], 50.0);
 }

@@ -361,34 +361,67 @@ impl<S: 'static> Lane<S> {
     }
 
     pub fn remove(&mut self, id: ClipId) -> Option<Placed<S>> {
-        let at =
-            self.clips.iter().position(|placed| placed.id == id)?;
+        let at = self.position(id)?;
         self.is_settled &= at > 0;
         let placed = self.clips.remove(at);
         self.mark_dirty(placed.start());
         Some(placed)
     }
 
+    fn position(&self, id: ClipId) -> Option<usize> {
+        self.clips.iter().position(|placed| placed.id == id)
+    }
+
+    /// Moves a clip to where its key says, from where it was with
+    /// another one. Returns whether that is somewhere else.
+    fn sort(&mut self, at: usize) -> bool {
+        let key = self.clips[at].key();
+        let (before, [_, after @ ..]) = self.clips.split_at(at)
+        else {
+            return false;
+        };
+        let first = before.partition_point(|p| p.key() < key);
+        let last = at + after.partition_point(|p| p.key() < key);
+        self.clips[first..=at].rotate_right(1);
+        self.clips[at..=last].rotate_left(1);
+        // Who is first now has not taken over from what is forgotten.
+        self.is_settled &= first > 0 || last == 0;
+        first < at || at < last
+    }
+
     pub fn edit(
         &mut self,
         id: ClipId,
-        edit: &mut dyn FnMut(&mut Clip, &mut u64),
+        edit: &mut dyn FnMut(&mut Clip),
     ) {
-        let first = self.clips.first().map(|placed| placed.id);
-        let settled = first.filter(|_| self.is_settled);
-        let Some(mut placed) = self.remove(id) else {
+        let Some(at) = self.position(id) else {
             return;
         };
+        let placed = &mut self.clips[at];
         let mut clip = *placed.clip();
-        edit(&mut clip, &mut placed.order);
-        if settled == Some(id) {
+        let start = clip.start;
+        edit(&mut clip);
+        if self.is_settled && at == 0 {
             placed.change(clip);
         } else {
             placed.set_clip(clip);
         }
-        self.insert(placed);
-        self.is_settled =
-            settled.is_some_and(|id| self.clips[0].id == id);
+        self.sort(at);
+        self.mark_dirty(start.min(clip.start));
+    }
+
+    /// Changes what its clips make of the field only if that puts it
+    /// before or after another one.
+    pub fn set_order(&mut self, id: ClipId, to: u64) {
+        let Some(at) = self.position(id) else {
+            return;
+        };
+        self.clips[at].order = to;
+        let start = self.clips[at].start();
+        // It can be so on another lane.
+        if self.sort(at) || !self.aliases.is_empty() {
+            self.mark_dirty(start);
+        }
     }
 }
 

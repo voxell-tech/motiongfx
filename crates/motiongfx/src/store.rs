@@ -717,8 +717,9 @@ pub(crate) trait Store<W>: Any + ThreadSafe {
         &mut self,
         at: Location,
         id: ClipId,
-        edit: &mut dyn FnMut(&mut Clip, &mut u64),
+        edit: &mut dyn FnMut(&mut Clip),
     );
+    fn set_order(&mut self, at: Location, id: ClipId, to: u64);
     fn info(&self, at: Location, id: ClipId) -> Option<Info>;
     fn for_each(&self, call: &mut dyn FnMut(Info));
     /// Calls with the ids of the clips it removes.
@@ -895,12 +896,20 @@ where
         &mut self,
         at: Location,
         id: ClipId,
-        edit: &mut dyn FnMut(&mut Clip, &mut u64),
+        edit: &mut dyn FnMut(&mut Clip),
     ) {
         let (subject, lane) = (at.subject as usize, at.lane as usize);
         self.dirty.push(subject);
         if let Some(subject) = &mut self.subjects[subject] {
             subject.lanes[lane].edit(id, edit);
+        }
+    }
+
+    fn set_order(&mut self, at: Location, id: ClipId, to: u64) {
+        let (subject, lane) = (at.subject as usize, at.lane as usize);
+        self.dirty.push(subject);
+        if let Some(subject) = &mut self.subjects[subject] {
+            subject.lanes[lane].set_order(id, to);
         }
     }
 

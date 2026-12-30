@@ -177,7 +177,7 @@ impl<W: 'static> Timeline<W> {
     fn edit(
         &mut self,
         id: ClipId,
-        mut edit: impl FnMut(&mut Clip, &mut u64),
+        mut edit: impl FnMut(&mut Clip),
     ) -> bool {
         let Some(&location) = self.locations.get(&id) else {
             return false;
@@ -190,25 +190,29 @@ impl<W: 'static> Timeline<W> {
 
     /// Lets a clip start at another time.
     pub fn move_to(&mut self, id: ClipId, start: Duration) -> bool {
-        self.edit(id, |clip, _| {
-            clip.start = start;
-        })
+        self.edit(id, |clip| clip.start = start)
     }
 
     pub fn set_motion(&mut self, id: ClipId, motion: Motion) -> bool {
-        self.edit(id, |clip, _| clip.motion = motion)
+        self.edit(id, |clip| clip.motion = motion)
     }
 
     /// Lets it hold the value it has at `at`, from then on.
     pub fn stop(&mut self, id: ClipId, at: Duration) -> bool {
-        self.edit(id, |clip, _| clip.stops_at = Some(at))
+        self.edit(id, |clip| clip.stops_at = Some(at))
     }
 
     /// Which of two clips that start together takes over from the
     /// other: the one with the higher order. By itself it is the one
     /// that was added later.
     pub fn set_order(&mut self, id: ClipId, to: u64) -> bool {
-        self.edit(id, |_, order| *order = to)
+        let Some(&location) = self.locations.get(&id) else {
+            return false;
+        };
+        self.changed();
+        let store = &mut self.stores[location.store as usize].1;
+        store.set_order(location, id, to);
+        true
     }
 
     /// Removes every clip that starts after `at`: what was planned
