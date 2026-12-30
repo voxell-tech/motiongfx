@@ -84,8 +84,12 @@ still to be made, with a `name` that says what.
 
 A `mark` is a named moment. With `"stop": true` playing rests there
 until someone goes on, like the slides of a talk. With an `event` the
-app is told when it is reached, and what is in `data` with it: what
+app is told when playing reaches it, and what is in `data` with it: what
 happens then is up to the app, such as a sound.
+
+```json
+{ "kind": "mark", "name": "it shuts", "event": "play", "data": "slam.ogg" }
+```
 
 ## Other scenes
 
@@ -105,7 +109,7 @@ stage is set as it starts.
 An edit is one of
 
 ```json
-{ "edit": "insert", "in": "intro", "at": { "after": "fade" }, "node": {
+{ "edit": "insert", "in": "intro", "at": { "after": "title-in" }, "node": {
     "kind": "flow", "every": 0.1, "id": "points", "children": [
       { "kind": "act", "subject": "point-1", "field": "opacity", "to": 1 },
       { "kind": "act", "subject": "point-2", "field": "opacity", "to": 1 }
