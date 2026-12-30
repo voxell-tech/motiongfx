@@ -86,7 +86,7 @@ impl fmt::Display for Kind {
 /// not overshoot.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
-#[serde(untagged)]
+#[serde(untagged, deny_unknown_fields)]
 pub enum MotionSpec {
     /// A spring by its name: `"smooth"`, `"snappy"`, `"bouncy"`, or
     /// one the app has.

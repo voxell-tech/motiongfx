@@ -120,6 +120,32 @@ fn everything_has_its_time() {
     assert_eq!(stops, [ms(2500)]);
 }
 
+#[test]
+fn a_mistake_in_a_motion_is_named_and_kept() {
+    for motion in [
+        json!({ "secs": 0.5, "easing": "linear" }),
+        json!({ "secs": 0.5, "ease": "linear", "response": 0.5,
+            "damping": 1.0 }),
+    ] {
+        let json = json!({ "nodes": { "fade": {
+            "kind": "act", "subject": "title", "field": "opacity",
+            "to": 1, "motion": motion
+        } } });
+        let scene = scene(json.clone());
+        let kept = serde_json::to_value(&scene).unwrap();
+        assert_eq!(kept["nodes"], json["nodes"]);
+        let timeline =
+            SceneTimeline::<World>::new(&scene, &registry());
+        let problems = timeline.problems();
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        let said = problems[0].to_string();
+        assert!(
+            said.starts_with("`fade`: `motion` has to be"),
+            "{said}"
+        );
+    }
+}
+
 /// Whatever is in the file, all of it is still there when it is
 /// written again, and what is right plays.
 #[test]
