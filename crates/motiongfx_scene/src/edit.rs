@@ -34,7 +34,7 @@ pub enum Place {
 pub enum Edit {
     /// Adds a node with everything in it.
     Insert {
-        /// The node to put it in.
+        /// The node to put it in, unless `node` says that itself.
         #[serde(
             rename = "in",
             default,
@@ -428,7 +428,8 @@ impl Scene {
     }
 
     /// Adds a node with everything in it, by default at the end of
-    /// `parent`. Returns its id.
+    /// `parent`, or of the [`Node::parent`] that it has itself. If
+    /// there are both, they have to be the same. Returns its id.
     pub fn insert(
         &mut self,
         parent: Option<NodeId>,
