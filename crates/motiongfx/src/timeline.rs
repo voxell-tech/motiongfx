@@ -79,12 +79,12 @@ pub struct Timeline<W> {
     markers: Vec<Marker>,
     next_id: u64,
     /// Another one for every timeline.
-    nr: usize,
+    pub(crate) nr: usize,
     revision: u64,
     is_dirty: bool,
     /// Whether the world had no source yet for one of its subjects.
     is_missing_sources: bool,
-    /// The end of what was added, with the pauses after its clips.
+    /// The end of the last pause that was added after clips.
     reserved: Duration,
     /// [`Self::duration`], while nothing has changed.
     end: Option<Duration>,
@@ -148,8 +148,8 @@ impl<W: 'static> Timeline<W> {
         at: Duration,
         fragment: Fragment<W>,
     ) -> Vec<ClipId> {
-        let end = at.saturating_add(fragment.duration());
-        self.reserved = self.reserved.max(end);
+        let duration = at.saturating_add(fragment.duration());
+        let mut end = Duration::ZERO;
         self.changed();
         self.locations.reserve(fragment.clips.len());
         let clips = fragment.clips.into_iter();
@@ -157,17 +157,23 @@ impl<W: 'static> Timeline<W> {
             clip.start = clip.start.saturating_add(at);
             clip.stops_at =
                 clip.stops_at.map(|time| time.saturating_add(at));
+            end = end.max(clip.end_of_one_round());
             let id = ClipId(self.next_id);
             self.next_id += 1;
             let location = body.place(self, id, id.0, clip);
             self.locations.insert(id, location);
             id
         });
-        ids.collect()
+        let ids = ids.collect();
+        if duration > end {
+            self.reserved = self.reserved.max(duration);
+        }
+        ids
     }
 
     /// Whether there was one. Its field is then what it was before
-    /// that clip, or what an earlier one makes of it.
+    /// that clip, or what an earlier one makes of it. A pause that was
+    /// added after it stays ([`Self::set_least_duration`]).
     pub fn remove(&mut self, id: ClipId) -> bool {
         let Some(location) = self.locations.remove(&id) else {
             return false;
@@ -249,11 +255,11 @@ impl<W: 'static> Timeline<W> {
     /// lost.
     pub fn forget_before(&mut self, at: Duration) -> Vec<ClipId> {
         self.bake();
+        self.reserved = self.reserved.max(at.min(self.duration()));
         let mut forgotten = Vec::new();
         for (_, store) in &mut self.stores {
             store.forget_before(at, &mut forgotten);
         }
-        self.reserved = self.reserved.max(at.min(self.duration()));
         self.drop_locations(&forgotten);
         forgotten
     }
@@ -271,6 +277,7 @@ impl<W: 'static> Timeline<W> {
     ) -> Vec<ClipId> {
         self.capture(world);
         self.bake();
+        self.reserved = self.reserved.max(at.min(self.duration()));
         let mut released = Vec::new();
         for (_, store) in &mut self.stores {
             self.is_missing_sources |=
@@ -455,9 +462,9 @@ impl<W: 'static> Timeline<W> {
 
 /// What is on it.
 impl<W: 'static> Timeline<W> {
-    /// The end of the last clip, or of what was added with a pause
-    /// after it. Clips that repeat until something takes over count
-    /// once.
+    /// The end of the last clip that is there, or of a pause that was
+    /// added after one. Clips that repeat until something takes over
+    /// count once.
     pub fn duration(&self) -> Duration {
         self.end.unwrap_or_else(|| {
             let ends = self.stores.iter().map(|(_, s)| s.end());

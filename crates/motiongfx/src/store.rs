@@ -408,9 +408,11 @@ impl<I, S: Clone + ThreadSafe> Subject<I, S> {
             let next = lane.clips.get(1).map(Placed::start);
             let covered =
                 |by: &Placed<S>| self.covered_from(lane, by);
+            let ends =
+                lane.clips.iter().map(Placed::end_of_one_round);
             times = times.merge(Times {
                 rests: last.end().min(covered(last)),
-                ends: last.clip().end_of_one_round(),
+                ends: ends.max().unwrap_or_default(),
                 forgets: first
                     .end()
                     .min(next.unwrap_or(Duration::MAX))
@@ -690,6 +692,8 @@ impl<I, S: Clone + ThreadSafe> Subject<I, S> {
             }
             let rests = placed.rests_from().min(Moment::after(at));
             lane.forgotten = Still::count(rests).unwrap_or(0);
+            // Who is first now has not started from this yet.
+            lane.is_settled = false;
             forgotten.extend(
                 lane.clips.drain(..=last).map(|placed| placed.id),
             );

@@ -764,3 +764,100 @@ fn what_is_covered_does_not_move() {
     live.release(&world);
     assert!(live.timeline().is_empty());
 }
+
+/// Also after something before it was forgotten twice.
+#[test]
+fn a_planned_clip_goes_from_what_is_there_by_then() {
+    let whole = |to_: f32, secs| {
+        let place = path!(Transform.translation);
+        act(CUBE, place, to(vec3(to_, to_, to_))).play(s(secs))
+    };
+    let mut world = world_starting_at(Vec3::default());
+    let mut timeline = Timeline::new();
+    let mut playhead = Playhead::new();
+    timeline.insert(s(0), whole(1.0, 4));
+    timeline.insert(s(1), whole(2.0, 1));
+    timeline.insert(s(9), whole(8.0, 2));
+    let mut at = |timeline: &mut Timeline<World>, at| {
+        cube_at(timeline, &mut playhead, &mut world, at)
+    };
+    for time in [ms(1500), s(3)] {
+        at(&mut timeline, time);
+        timeline.forget_before(time);
+    }
+    timeline.insert(s(4), x_to(6.0)(eased(1000, ease::linear)));
+    assert_eq!(at(&mut timeline, s(8)), vec3(6.0, 2.0, 2.0));
+    assert_eq!(at(&mut timeline, s(9)), vec3(6.0, 2.0, 2.0));
+    assert_eq!(at(&mut timeline, s(10)), vec3(7.0, 5.0, 5.0));
+}
+
+/// The same live, where something else moves it meanwhile.
+#[test]
+fn a_planned_cue_goes_from_where_the_world_moved_that_field() {
+    let linear = |secs: u64| eased(secs * 1000, ease::linear);
+    let mut world = world_starting_at(Vec3::default());
+    let mut live = LiveTimeline::new();
+    let mut playhead = Playhead::new();
+    live.cue(x_to(1.0)(linear(4)));
+    live.advance_to(s(1));
+    live.cue(x_to(2.0)(linear(1)));
+    live.cue_at(s(9), x_to(8.0)(linear(2)));
+    let mut at = |world: &mut World, time| {
+        live.advance_to(time);
+        live.apply(&mut playhead, world);
+        live.release(world);
+        world.subjects[&CUBE].translation.x
+    };
+    at(&mut world, ms(1500));
+    assert_eq!(at(&mut world, s(3)), 2.0);
+    let cube = world.subjects.get_mut(&CUBE).unwrap();
+    cube.translation.x = 6.0;
+    let shown = [s(8), s(9), s(10)].map(|time| at(&mut world, time));
+    assert_eq!(shown, [6.0, 6.0, 7.0]);
+}
+
+/// Also for who was there when it had no clip yet.
+#[test]
+fn a_field_is_the_same_for_all_before_its_first_clip() {
+    let mut worlds =
+        [(); 2].map(|()| world_starting_at(vec3(0.0, 0.0, 0.0)));
+    let mut timeline = Timeline::new();
+    let mut playhead = Playhead::new();
+    timeline.insert(s(0), x_to(1.0)(eased(1000, ease::linear)));
+    timeline.apply(&mut playhead, &mut worlds[0]);
+    let baseline = Transform {
+        scale: 5.0,
+        ..Transform::default()
+    };
+    assert!(timeline.set_baseline(&CUBE, baseline));
+    let grow = act(CUBE, path!(Transform.scale), by(1.0));
+    timeline.insert(s(4), grow.play(s(1)));
+    timeline.apply(playhead.seek(s(2)), &mut worlds[0]);
+    timeline.apply(Playhead::new().seek(s(2)), &mut worlds[1]);
+    assert_eq!(worlds[0].subjects[&CUBE].scale, 5.0);
+    assert_eq!(worlds[0].subjects, worlds[1].subjects);
+}
+
+#[test]
+fn a_timeline_lasts_as_long_as_what_is_on_it() {
+    let linear = |secs: u64| eased(secs * 1000, ease::linear);
+    let mut timeline = Timeline::<World>::new();
+    timeline.insert(s(0), x_to(1.0)(linear(1)));
+    let long = timeline.insert(s(1), x_to(2.0)(linear(8)))[0];
+    // It takes the field over, but is not the last to end.
+    let short = timeline.insert(s(2), x_to(3.0)(linear(1)))[0];
+    assert_eq!(timeline.duration(), s(9));
+    assert!(timeline.stop(long, s(4)));
+    assert_eq!(timeline.duration(), s(4));
+    assert!(timeline.remove(long));
+    assert_eq!(timeline.duration(), s(3));
+    // What is forgotten has been there.
+    timeline.capture(&world_starting_at(Vec3::default()));
+    timeline.forget_before(s(5));
+    assert_eq!(timeline.duration(), s(3));
+    assert!(!timeline.remove(short));
+
+    let pause = [x_to(1.0)(linear(1)), Fragment::silent(s(1))];
+    timeline.insert(s(6), pause.ord_chain());
+    assert_eq!(timeline.duration(), s(8));
+}

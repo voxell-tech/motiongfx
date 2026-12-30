@@ -180,6 +180,14 @@ impl<S: 'static> Placed<S> {
         self.end
     }
 
+    /// [`Clip::end_of_one_round`].
+    pub fn end_of_one_round(&self) -> Duration {
+        match self.clip.repeat.times {
+            Some(_) => self.end,
+            None => self.clip.end_of_one_round(),
+        }
+    }
+
     /// The first moment at which it has its last value.
     pub fn rests_from(&self) -> Moment {
         Moment::after(self.start()).max(Moment::before(self.end))
@@ -353,6 +361,8 @@ impl<S: 'static> Lane<S> {
             .clips
             .partition_point(|other| other.key() < placed.key());
         if self.clips.is_empty() {
+            // Nobody has seen what it is before its first clip.
+            self.mark_dirty(Duration::ZERO);
             // Most have one, and many never get another.
             self.clips.reserve_exact(1);
         }
