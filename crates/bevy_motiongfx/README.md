@@ -70,8 +70,8 @@ fn slide(
 
 The entity also has a `Player`, which says whether it plays, how fast
 and by which clock (`Player::recording(60)` goes frame by frame), and a
-`BevyPlayhead`, which says where it is. When a section has ended, the
-entity gets a `SectionEnded` event.
+`BevyPlayhead`, which says where it is. When the player comes to rest at
+the end of a section by itself, the entity gets a `SectionEnded` event.
 
 ### Motion in a Game
 
@@ -113,9 +113,12 @@ With the `scene` feature, `BevyScene` plays a `.mgx.json` file: a
 Give the entities it moves a `SceneSubject` with the name they have in
 it. `BevySceneRegistry` holds the fields that scenes can move; those of
 `Transform` are there. A scene plays on where it is when its file
-changes, and says in the log what is wrong with it. A scene in it is
-another file, by its path as an asset. For a mark with an event, such as
-a sound to play, the entity gets a `MarkReached` event.
+changes, and says in the log what is wrong with it. For a mark with an
+event, such as a sound to play, the entity gets a `MarkReached` event.
+
+A scene in it is another file, by its path as an asset. If it is played
+with the subject `door`, the entity that is a `leaf` in that file has the
+name `door/leaf`.
 
 ## Version Matrix
 

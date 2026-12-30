@@ -43,6 +43,11 @@ pub(crate) trait Playable:
         world: &mut BevyWorld,
     );
 
+    /// Whether its timeline is there to be played.
+    fn is_loaded(&self) -> bool {
+        true
+    }
+
     /// Says what a [`Player`] on `entity` has reached, playing on from
     /// one time to another.
     fn say_reached(
@@ -163,7 +168,11 @@ impl Clock {
 }
 
 /// A [`Player`] has come to rest at the end of a section, or, playing
-/// backward, at its start.
+/// backward, at its start: it got there, there was nothing to play, or
+/// its timeline has become shorter than where it is.
+///
+/// It does not come when something puts the [`BevyPlayhead`] there
+/// with [`Playhead::seek`].
 ///
 /// The last section has no end while something in the timeline repeats
 /// forever.
@@ -189,7 +198,7 @@ fn advance<T: Playable>(
     for (entity, mut playable, mut playhead, mut player) in
         &mut players
     {
-        if !player.is_playing {
+        if !player.is_playing || !playable.is_loaded() {
             continue;
         }
         let by = player.clock.tick(&time).as_secs_f64()
@@ -205,25 +214,16 @@ fn advance<T: Playable>(
             continue;
         }
         let timeline = playable.timeline();
-        let before = playhead.moment();
-        let (end, is_at_end) = if player.speed > 0.0 {
-            let was_at_end = playhead.is_at_section_end(timeline);
+        let from = playhead.time();
+        let (end, last) = if player.speed > 0.0 {
             playhead.advance(timeline, by);
-            let is_at_end = playhead.is_at_section_end(timeline);
-            (SectionEnd::End, is_at_end && !was_at_end)
+            (SectionEnd::End, timeline.stops().count())
         } else {
             playhead.rewind(timeline, by);
-            let section = playhead.section(timeline);
-            let start = Moment::after(timeline.section(section).0);
-            let now = playhead.moment();
-            (SectionEnd::Start, now == start && before != start)
+            (SectionEnd::Start, 0)
         };
-        let ended = is_at_end.then(|| {
+        let ended = playhead.has_come_to_rest().then(|| {
             let section = playhead.section(timeline);
-            let last = match end {
-                SectionEnd::Start => 0,
-                SectionEnd::End => timeline.stops().count(),
-            };
             SectionEnded {
                 entity,
                 section,
@@ -233,7 +233,7 @@ fn advance<T: Playable>(
         });
         playable.bypass_change_detection().say_reached(
             entity,
-            before.time,
+            from,
             playhead.time(),
             &mut commands,
         );

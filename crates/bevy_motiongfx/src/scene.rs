@@ -225,8 +225,12 @@ impl AssetLoader for SceneLoader {
 /// changes.
 ///
 /// A scene in it is the asset with that path. All of them are loaded
-/// before it plays. For every mark with an event that its [`Player`]
-/// reaches there is a [`MarkReached`].
+/// before it plays. What moves in one that has a `subject` is the
+/// entity whose [`SceneSubject`] is the path to it: `door/leaf` for the
+/// `leaf` in a `door`.
+///
+/// For every mark with an event that its [`Player`] reaches there is a
+/// [`MarkReached`].
 #[derive(Component, Default)]
 #[require(BevyPlayhead, Player)]
 pub struct BevyScene {
@@ -234,6 +238,8 @@ pub struct BevyScene {
     /// The scenes in it, and those in them, by their paths.
     inner: HashMap<String, Handle<MotionScene>>,
     timeline: SceneTimeline<BevyWorld>,
+    /// Whether the timeline is that of the scene.
+    is_loaded: bool,
     /// The time up to which marks were reached, or none before it has
     /// played.
     reached: Option<Duration>,
@@ -274,6 +280,10 @@ impl Playable for BevyScene {
         self.timeline.apply(playhead, world);
     }
 
+    fn is_loaded(&self) -> bool {
+        self.is_loaded
+    }
+
     fn say_reached(
         &mut self,
         entity: Entity,
@@ -281,9 +291,6 @@ impl Playable for BevyScene {
         to: Duration,
         commands: &mut Commands,
     ) {
-        if self.timeline.layout().nodes.is_empty() {
-            return;
-        }
         // One that starts here, or was put here, reaches this too.
         let is_new = self.reached != Some(from);
         self.reached = Some(to);
@@ -333,7 +340,11 @@ fn load_inner(
             }
             let Some(handle) = old.remove(name).or_else(|| {
                 let path = AssetPath::try_parse(name).ok()?;
-                Some(server.load(path.into_owned()))
+                // A scene file has nothing with a label in it, and the
+                // server would say for good that it is loading.
+                path.label()
+                    .is_none()
+                    .then(|| server.load(path.into_owned()))
             }) else {
                 continue;
             };
@@ -371,7 +382,8 @@ fn follow_scenes(
         })
         .collect::<HashSet<_>>();
     for mut player in &mut players {
-        let is_new = player.is_added();
+        // Also one that was written over is another one.
+        let is_new = player.is_changed();
         let own = player.bypass_change_detection();
         let id = own.scene.id();
         let mut ids =
@@ -391,15 +403,24 @@ fn follow_scenes(
                 !matches!(state, Some(LoadState::Failed(_)))
             });
         }
-        if load_inner(scene, &mut own.inner, &scenes, &server) {
+        let is_loading =
+            load_inner(scene, &mut own.inner, &scenes, &server);
+        // One that plays does not wait: a scene that is missing is
+        // looked for again at every change.
+        if is_loading && !own.is_loaded {
             continue;
         }
         let scene = scene.expanded(&Loaded {
             scenes: &scenes,
             paths: &own.inner,
         });
-        player.timeline.update(&scene, &registry);
-        for problem in player.timeline.problems() {
+        own.timeline.update(&scene, &registry);
+        own.is_loaded = true;
+        if is_loading {
+            // It changes again once that is over.
+            continue;
+        }
+        for problem in own.timeline.problems() {
             match server.get_path(id) {
                 Some(path) => warn!("{path}: {problem}"),
                 None => warn!("{id}: {problem}"),

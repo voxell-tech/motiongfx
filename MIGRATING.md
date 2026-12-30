@@ -113,7 +113,7 @@ fn play(mut commands: Commands, cube: Single<Entity, With<Cube>>) {
 | `with_time_scale` | `with_speed` |
 | `FixedRatePlayer::new(60)` | `Player::recording(60)` |
 | `PassivePlayer` | `Player::paused()`, and `seek` the `BevyPlayhead` of the entity |
-| `TimelineComplete` | The event `SectionEnded`, with `is_last` |
+| `TimelineComplete` | The event `SectionEnded`, with `is_last`. It comes when a player comes to rest by itself, and not after a `seek`. |
 | `MotionGfxSystems::Controller` | `MotionGfxSystems::Advance` |
 | `MotionGfxSystems::Sample` | `MotionGfxSystems::Apply` |
 | The features `tracing` and `diagnostics` | Gone. |

@@ -8,15 +8,17 @@ use bevy_motiongfx::prelude::*;
 
 /// An app where every frame takes `frame`.
 fn app(frame: Duration) -> App {
+    let assets = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/assets");
+    app_in(assets, frame)
+}
+
+/// The same with the assets in `folder`.
+fn app_in(folder: &str, frame: Duration) -> App {
     let mut app = App::new();
     app.add_plugins((
         MinimalPlugins,
         AssetPlugin {
-            file_path: concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/tests/assets"
-            )
-            .into(),
+            file_path: folder.into(),
             ..default()
         },
         BevyMotionGfxPlugin,
@@ -392,4 +394,198 @@ fn every_mark_is_reached_once() {
     play.speed = -1.0;
     updates(&mut app, 4);
     assert_eq!(reached(&mut app), ["again", "stop"]);
+}
+
+/// Whoever waits for its end does not wait for good.
+#[test]
+fn a_timeline_that_is_done_at_once_ends() {
+    let mut app = app(ms(100));
+    let cube = app.world_mut().spawn(Transform::default()).id();
+    let set = act(cube, path!(Transform.translation.x), to(4.0));
+    let timeline = BevyTimeline::new(set.play(s(0)));
+    let player = app.world_mut().spawn(timeline).id();
+    updates(&mut app, 3);
+    assert_eq!(x(&app, cube), 4.0);
+    assert_eq!(app.world().resource::<Ends>().0, [(0, true)]);
+
+    // Another one in its place.
+    let timeline = BevyTimeline::new(slide(cube, 5.0));
+    app.world_mut().entity_mut(player).insert(timeline);
+    updates(&mut app, 12);
+    let ends = [(0, true), (0, true)];
+    assert_eq!(app.world().resource::<Ends>().0, ends);
+}
+
+#[cfg(feature = "scene")]
+fn slide_in(to: f32, secs: f32) -> serde_json::Value {
+    serde_json::json!({ "kind": "act", "subject": "cube", "to": to,
+        "field": "Transform.translation.x",
+        "motion": { "secs": secs, "ease": "linear" } })
+}
+
+#[cfg(feature = "scene")]
+fn scene_of(nodes: serde_json::Value) -> MotionScene {
+    let scene = serde_json::json!({ "nodes": nodes });
+    MotionScene(serde_json::from_value(scene).unwrap())
+}
+
+/// With a cube, and a player of a scene with these nodes.
+#[cfg(feature = "scene")]
+fn playing(
+    frame: Duration,
+    nodes: serde_json::Value,
+) -> (App, Entity, Entity, Handle<MotionScene>) {
+    let mut app = scene_app(frame);
+    let world = app.world_mut();
+    let cube = (Transform::default(), SceneSubject::new("cube"));
+    let cube = world.spawn(cube).id();
+    let mut scenes = world.resource_mut::<Assets<MotionScene>>();
+    let scene = scenes.add(scene_of(nodes));
+    let player = world.spawn(BevyScene::new(scene.clone())).id();
+    (app, cube, player, scene)
+}
+
+#[cfg(feature = "scene")]
+fn change(
+    app: &mut App,
+    scene: &Handle<MotionScene>,
+    nodes: serde_json::Value,
+) {
+    let mut scenes =
+        app.world_mut().resource_mut::<Assets<MotionScene>>();
+    *scenes.get_mut(scene).unwrap() = scene_of(nodes);
+}
+
+#[cfg(feature = "scene")]
+#[test]
+fn a_scene_that_gets_shorter_than_where_it_is_ends() {
+    let long = serde_json::json!({ "a": slide_in(1.0, 5.0) });
+    let (mut app, cube, _, scene) = playing(ms(100), long);
+    updates(&mut app, 20);
+    assert_eq!(app.world().resource::<Ends>().0, []);
+    let short = serde_json::json!({ "a": slide_in(1.0, 1.0) });
+    change(&mut app, &scene, short);
+    updates(&mut app, 5);
+    assert_eq!(x(&app, cube), 1.0);
+    assert_eq!(app.world().resource::<Ends>().0, [(0, true)]);
+}
+
+/// It rests at a stop, which somebody moves to later.
+#[cfg(feature = "scene")]
+#[test]
+fn a_scene_goes_on_to_where_its_stop_is_now() {
+    let stop_at = |secs: u64| {
+        serde_json::json!({ "a": slide_in(1.0, 9.0), "stop": {
+            "kind": "mark", "stop": true, "delay": secs } })
+    };
+    let (mut app, _, player, scene) = playing(ms(100), stop_at(1));
+    updates(&mut app, 20);
+    assert_eq!(app.world().resource::<Ends>().0, [(0, false)]);
+    change(&mut app, &scene, stop_at(3));
+    updates(&mut app, 40);
+    let playhead = app.world().get::<BevyPlayhead>(player);
+    assert_eq!(playhead.unwrap().time(), s(3));
+    assert_eq!(app.world().resource::<Ends>().0.len(), 2);
+}
+
+/// One that is loaded already.
+#[cfg(feature = "scene")]
+#[test]
+fn a_player_plays_the_scene_it_is_given() {
+    let nodes = |to| serde_json::json!({ "a": slide_in(to, 0.0) });
+    let (mut app, cube, player, _) = playing(ms(100), nodes(1.0));
+    updates(&mut app, 3);
+    assert_eq!(x(&app, cube), 1.0);
+    let world = app.world_mut();
+    let mut scenes = world.resource_mut::<Assets<MotionScene>>();
+    let other = scenes.add(scene_of(nodes(2.0)));
+    app.world_mut().spawn(BevyScene::new(other.clone()));
+    updates(&mut app, 3);
+    let world = app.world_mut();
+    *world.get_mut(player).unwrap() = BevyScene::new(other);
+    updates(&mut app, 3);
+    assert_eq!(x(&app, cube), 2.0);
+    let scene = app.world().get::<BevyScene>(player).unwrap();
+    assert_eq!(scene.timeline().layout().nodes.len(), 1);
+}
+
+/// As when somebody drags something in an editor, while a scene in it
+/// is missing.
+#[cfg(feature = "scene")]
+#[test]
+fn changes_are_seen_while_they_keep_coming() {
+    let nodes = |to| {
+        serde_json::json!({ "a": slide_in(to, 0.0), "gone": {
+            "kind": "scene", "scene": "nowhere.mgx.json" } })
+    };
+    let (mut app, cube, player, scene) = playing(ms(10), nodes(1.0));
+    let start = Instant::now();
+    while x(&app, cube) != 1.0 {
+        app.update();
+        assert!(start.elapsed() < s(20), "it does not play");
+    }
+    for nr in 2..50 {
+        change(&mut app, &scene, nodes(nr as f32));
+        updates(&mut app, 2);
+        assert_eq!(x(&app, cube), nr as f32);
+    }
+    assert!(app.world().get::<BevyScene>(player).is_some());
+}
+
+/// Whatever is wrong with the scenes in it, the rest plays.
+#[cfg(feature = "scene")]
+#[test]
+fn a_scene_plays_whatever_is_wrong_with_those_in_it() {
+    use serde_json::json;
+
+    let folder =
+        concat!(env!("CARGO_TARGET_TMPDIR"), "/wrong_scenes");
+    std::fs::create_dir_all(folder).unwrap();
+    let play = |name: &str| json!({ "kind": "scene", "scene": name });
+    let scene = |nodes| json!({ "nodes": nodes }).to_string();
+    for (name, text) in [
+        ("good.mgx.json", scene(json!({ "a": slide_in(4.0, 1.0) }))),
+        ("broken.mgx.json", "{ \"nodes\": ".into()),
+        ("list.mgx.json", "[]".into()),
+        ("nothing.mgx.json", String::new()),
+        ("one.mgx.json", scene(json!({ "a": play("two.mgx.json") }))),
+        ("two.mgx.json", scene(json!({ "a": play("one.mgx.json") }))),
+        ("good.png", "no picture".into()),
+    ] {
+        std::fs::write(format!("{folder}/{name}"), text).unwrap();
+    }
+    for name in [
+        "gone.mgx.json",
+        "broken.mgx.json",
+        "list.mgx.json",
+        "nothing.mgx.json",
+        "one.mgx.json",
+        "good.mgx.json#leaf",
+        "",
+        "#",
+        "..",
+        "../good.mgx.json",
+        "/good.mgx.json",
+        "nowhere://good.mgx.json",
+        "good.png",
+        "good",
+        "folder/",
+    ] {
+        // The bad one is loaded first.
+        let nodes = json!({ "bad": play(name),
+            "good": play("good.mgx.json") });
+        let mut app = app_in(folder, ms(250));
+        let world = app.world_mut();
+        let cube = (Transform::default(), SceneSubject::new("cube"));
+        let cube = world.spawn(cube).id();
+        let mut scenes = world.resource_mut::<Assets<MotionScene>>();
+        let scene = BevyScene::new(scenes.add(scene_of(nodes)));
+        world.spawn(scene);
+        let start = Instant::now();
+        while x(&app, cube) != 4.0 {
+            app.update();
+            let is_waiting = start.elapsed() < s(20);
+            assert!(is_waiting, "nothing plays with {name:?}");
+        }
+    }
 }
