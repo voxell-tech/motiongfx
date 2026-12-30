@@ -412,6 +412,14 @@ impl<W: 'static> Timeline<W> {
         });
     }
 
+    /// The place of a subject in each store.
+    pub(crate) fn places<I: SubjectId>(
+        &self,
+        id: &I,
+    ) -> impl Iterator<Item = Option<usize>> {
+        self.stores.iter().map(|(_, store)| store.place_of(id))
+    }
+
     /// Takes `source` for what a subject is before anything moves it.
     /// Returns whether the timeline has that subject.
     pub fn set_baseline<I, S>(&mut self, id: &I, source: S) -> bool

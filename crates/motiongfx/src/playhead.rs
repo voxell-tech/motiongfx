@@ -6,6 +6,7 @@ use core::time::Duration;
 
 use crate::blocks::{Blocks, Merge};
 use crate::lane::Write;
+use crate::subject::SubjectId;
 use crate::time::nanos;
 use crate::timeline::Timeline;
 
@@ -128,7 +129,8 @@ pub(crate) struct Seen {
 pub(crate) struct Shown {
     /// When each is still, around what was seen last.
     pub still: Blocks<Still>,
-    /// Those that the world did not have when they were to be written.
+    /// Those to write anew, as the world did not have them when they
+    /// were to be written.
     pub missed: Vec<usize>,
 }
 
@@ -265,9 +267,25 @@ impl Playhead {
     }
 
     /// Writes every field the next time, for a world that was made
-    /// anew, as a whole or a subject that was at rest, or that
-    /// something else has written.
+    /// anew or that something else has written.
     pub fn forget_world(&mut self) {
         self.seen = None;
+    }
+
+    /// Writes every field of one subject the next time, for one that
+    /// was made anew. While it is at rest that goes unnoticed.
+    pub fn forget_subject<W: 'static, I: SubjectId>(
+        &mut self,
+        timeline: &Timeline<W>,
+        id: &I,
+    ) {
+        let places = timeline.places(id);
+        for (shown, nr) in self.memory.shown.iter_mut().zip(places) {
+            if let Some(nr) =
+                nr.filter(|nr| !shown.missed.contains(nr))
+            {
+                shown.missed.push(nr);
+            }
+        }
     }
 }

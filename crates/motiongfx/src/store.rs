@@ -743,6 +743,8 @@ pub(crate) trait Store<W>: Any + ThreadSafe {
     ) -> bool;
     fn end(&self) -> Duration;
     fn is_at_rest_from(&self, at: Duration) -> bool;
+    /// `None` for a subject that it does not have, or of another type.
+    fn place_of(&self, id: &dyn Any) -> Option<usize>;
 }
 
 impl<I: SubjectId, S: Clone + ThreadSafe> SourceStore<I, S> {
@@ -1048,5 +1050,9 @@ where
         }
         let mut subjects = self.subjects.iter().flatten();
         subjects.all(|subject| subject.times().rests <= at)
+    }
+
+    fn place_of(&self, id: &dyn Any) -> Option<usize> {
+        self.indices.get(id.downcast_ref::<I>()?).copied()
     }
 }

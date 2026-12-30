@@ -330,6 +330,19 @@ fn what_a_subject_misses_is_written_once_it_is_back() {
         assert_eq!(world.writes, 0);
     }
 
+    // At rest, somebody has to say so.
+    timeline.apply(playhead.seek(s(5)), &mut world);
+    world.subjects.insert(CUBE, Transform::default());
+    world.writes = 0;
+    timeline.apply(playhead.seek(ms(5500)), &mut world);
+    assert_eq!(world.subjects[&CUBE], Transform::default());
+    for id in [CUBE, CUBE, BALL, 77] {
+        playhead.forget_subject(&timeline, &id);
+    }
+    timeline.apply(&mut playhead, &mut world);
+    assert_eq!(world.subjects[&CUBE].translation.x, 9.0);
+    assert_eq!(world.writes, 1);
+
     // Another timeline has subjects of its own.
     world.subjects.clear();
     timeline.apply(playhead.seek(s(4)), &mut world);
