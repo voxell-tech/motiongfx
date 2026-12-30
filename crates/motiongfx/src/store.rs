@@ -693,12 +693,13 @@ pub(crate) trait Store<W>: Any + ThreadSafe {
         at: Duration,
         forgotten: &mut Vec<ClipId>,
     );
+    /// Returns whether it needs something of the world again.
     fn release(
         &mut self,
         at: Duration,
         world: &W,
         released: &mut Vec<ClipId>,
-    );
+    ) -> bool;
     fn end(&self) -> Duration;
     fn is_at_rest_from(&self, at: Duration) -> bool;
 }
@@ -924,7 +925,7 @@ where
         at: Duration,
         world: &W,
         released: &mut Vec<ClipId>,
-    ) {
+    ) -> bool {
         Store::<W>::forget_before(self, at, released);
         let mut todo = Todo::default();
         for nr in 0..self.subjects.len() {
@@ -961,6 +962,7 @@ where
                 self.new.push(nr);
             }
         }
+        !self.new.is_empty()
     }
 
     fn end(&self) -> Duration {

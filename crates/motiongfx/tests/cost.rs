@@ -77,6 +77,35 @@ fn a_frame_allocates_nothing() {
     }
 }
 
+/// Whether one can go back in it, or it lets go of what is at rest.
+#[test]
+fn a_live_frame_allocates_only_for_what_changes() {
+    for is_going_back in [true, false] {
+        let mut world = World::new();
+        let mut live =
+            LiveTimeline::from_timeline(timeline(3), ms(0));
+        let mut playhead = Playhead::new();
+        let mut frames_with_an_allocation = 0;
+        for _ in 0..500 {
+            let cost = measure(|| {
+                live.advance(ms(10));
+                live.apply(&mut playhead, &mut world);
+                if is_going_back {
+                    live.forget_all_but(ms(100));
+                } else {
+                    live.release(&world);
+                }
+            });
+            let count = cost.count_total;
+            frames_with_an_allocation += usize::from(count > 0);
+            assert!(count < 40, "{count}");
+        }
+        assert!(live.timeline().is_empty());
+        // The first, and those in which a clip of each is forgotten.
+        assert_eq!(frames_with_an_allocation, 4);
+    }
+}
+
 #[test]
 fn a_clip_takes_a_few_hundred_bytes() {
     let mut world = World::new();

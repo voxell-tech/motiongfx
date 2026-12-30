@@ -222,6 +222,7 @@ impl<W: 'static> Timeline<W> {
         }
         self.reserved = self.reserved.min(at);
         self.markers.retain(|marker| marker.at <= at);
+        self.is_dirty |= !removed.is_empty();
         self.drop_locations(&removed);
         removed
     }
@@ -266,9 +267,9 @@ impl<W: 'static> Timeline<W> {
         self.bake();
         let mut released = Vec::new();
         for (_, store) in &mut self.stores {
-            store.release(at, world, &mut released);
+            self.is_missing_sources |=
+                store.release(at, world, &mut released);
         }
-        self.is_missing_sources = true;
         self.drop_locations(&released);
         released
     }
@@ -285,11 +286,13 @@ impl<W: 'static> Timeline<W> {
         removed
     }
 
+    /// No change by itself: what the others make of their fields is
+    /// what it was.
     fn drop_locations(&mut self, ids: &[ClipId]) {
         for id in ids {
             self.locations.remove(id);
         }
-        self.changed();
+        self.end = None;
     }
 
     fn changed(&mut self) {
@@ -499,5 +502,47 @@ impl<W: 'static> Timeline<W> {
         };
         let end = self.duration();
         (start.unwrap_or(end), stops.next().unwrap_or(end))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::prelude::*;
+
+    type World = Vec<f32>;
+
+    impl SubjectSource<usize, f32> for World {
+        fn get_source(&self, id: usize) -> Option<&f32> {
+            self.get(id)
+        }
+
+        fn apply_source<R>(
+            &mut self,
+            id: usize,
+            f: impl FnOnce(&mut f32) -> R,
+        ) -> Option<R> {
+            self.get_mut(id).map(f)
+        }
+    }
+
+    /// Or a live timeline would never have a frame without one.
+    #[test]
+    fn what_is_forgotten_is_no_change() {
+        let mut world = World::from([0.0, 0.0]);
+        let to_one = |id: usize| act(id, path!(f32), to(1.0));
+        let clips = [to_one(0).play(s(1)), to_one(1).play(s(2))];
+        let mut timeline = Timeline::from(clips.ord_all());
+        let mut playhead = Playhead::new();
+        timeline.apply(playhead.seek(ms(1500)), &mut world);
+
+        let revision = timeline.revision;
+        assert_eq!(timeline.forget_before(ms(1100)).len(), 1);
+        assert_eq!(timeline.remove_after(ms(1500)).len(), 0);
+        assert_eq!(timeline.release(ms(1500), &world).len(), 0);
+        timeline.apply(&mut playhead, &mut world);
+        assert_eq!(timeline.revision, revision);
+        assert_eq!(world, [1.0, 0.75]);
+        assert_eq!(timeline.duration(), s(2));
     }
 }
