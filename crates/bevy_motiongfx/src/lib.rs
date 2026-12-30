@@ -35,6 +35,11 @@ pub use motiongfx;
 #[cfg(feature = "scene")]
 pub use motiongfx_scene;
 
+/// The code in the guide is tested.
+#[cfg(doctest)]
+#[doc = include_str!("../../../MIGRATING.md")]
+struct Migrating;
+
 pub struct BevyMotionGfxPlugin;
 
 impl Plugin for BevyMotionGfxPlugin {

@@ -60,6 +60,7 @@ let mut timeline = Timeline::from(bounce);
 - [`motiongfx_scene`](crates/motiongfx_scene): animations as
   documents.
 - [`bevy_motiongfx`](crates/bevy_motiongfx): the Bevy backend.
+- [Migrating](MIGRATING.md): from 0.5 to 0.6.
 - [Moxie](https://github.com/voxell-tech/moxie): a visual editor for
   MotionGfx.
 

@@ -15,8 +15,7 @@ An integration of the
 
 ### Initialization
 
-The `BevyMotionGfxPlugin` must be added for timeline and controllers
-to work.
+The `BevyMotionGfxPlugin` must be added for timelines to play.
 
 ```rust,no_run
 use bevy::prelude::*;
@@ -120,8 +119,12 @@ a sound to play, the entity gets a `MarkReached` event.
 
 ## Version Matrix
 
+What changed from 0.5 to 0.6, and what to write instead, is in
+[MIGRATING.md](../../MIGRATING.md).
+
 | Bevy    | MotionGfx  | Bevy MotionGfx  |
 | ------- | ---------- | --------------- |
+| 0.20    | 0.6        | 0.6             |
 | 0.20    | 0.5        | 0.5             |
 | 0.19    | 0.3 - 0.4  | 0.3 - 0.4       |
 | 0.18    | 0.2        | 0.2             |
