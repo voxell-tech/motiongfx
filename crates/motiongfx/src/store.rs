@@ -284,15 +284,21 @@ impl<I: SubjectId, S: Clone + ThreadSafe> SourceStore<I, S> {
         let mut still = Still::NOTHING;
         for (nr, lane) in subject.lanes.iter().enumerate() {
             let clip = lane.nr_at(to);
-            let now = lane.still(clip, to);
-            still = still.merge(now);
-            if !subject.is_written(lane, clip) {
-                continue;
-            }
-            if (now == Still::NEVER && is_another_time)
-                || seen
-                    .is_none_or(|seen| lane.has_moved(clip, seen, to))
+            let mut now = lane.still(clip, to);
+            let mut has_moved = (now == Still::NEVER
+                && is_another_time)
+                || seen.is_none_or(|s| lane.has_moved(clip, s, to));
+            if subject.is_overlapping
+                && let Some(from) = subject.covered_at(lane, clip, to)
             {
+                now = lane.still_covered(clip, from);
+                // Only so that what covers it is written, over what
+                // another clip has left there.
+                has_moved =
+                    seen.is_none_or(|s| lane.is_another(clip, s, to));
+            }
+            still = still.merge(now);
+            if has_moved && subject.is_written(lane, clip) {
                 writes.push(Write { lane: nr, clip });
             }
         }
@@ -429,13 +435,34 @@ impl<I, S: Clone + ThreadSafe> Subject<I, S> {
         lane: &Lane<S>,
         by: &Placed<S>,
     ) -> Duration {
+        self.next_over(lane, by).unwrap_or(Duration::MAX)
+    }
+
+    fn next_over(
+        &self,
+        lane: &Lane<S>,
+        by: &Placed<S>,
+    ) -> Option<Duration> {
         let wholes = lane.aliases.iter().filter(|a| a.is_whole);
         let next = wholes.filter_map(|alias| {
             let clips = &self.lanes[alias.lane as usize].clips;
             let nr = clips.partition_point(|p| p.key() < by.key());
             clips.get(nr).map(Placed::start)
         });
-        next.min().unwrap_or(Duration::MAX)
+        next.min()
+    }
+
+    /// Since when nothing is seen of `clip`, which has `lane` at `at`,
+    /// if that is so then.
+    fn covered_at(
+        &self,
+        lane: &Lane<S>,
+        clip: Option<usize>,
+        at: Moment,
+    ) -> Option<Duration> {
+        let clip = clip.filter(|_| !lane.aliases.is_empty())?;
+        let from = self.next_over(lane, &lane.clips[clip])?;
+        at.has_started(from).then_some(from)
     }
 
     /// The clip of `lane` at `at`, as others see it.
@@ -614,15 +641,18 @@ impl<I, S: Clone + ThreadSafe> Subject<I, S> {
     /// Adds the lanes that share a part of their field with one in
     /// `writes`: what is written over a part of another field puts
     /// that part out of place, until the field is written again. One
-    /// without a clip then is nowhere over another. In the order in
-    /// which they take over from each other.
+    /// without a clip then is nowhere over another, and neither is one
+    /// that is covered. In the order in which they take over from each
+    /// other.
     fn add_aliases(&self, to: Moment, writes: &mut Vec<Write>) {
         let mut next = 0;
         while let Some(&Write { lane, .. }) = writes.get(next) {
             for nr in self.lanes[lane].aliases() {
-                let clip = self.lanes[nr].nr_at(to);
+                let other = &self.lanes[nr];
+                let clip = other.nr_at(to);
                 if clip.is_some()
                     && writes.iter().all(|write| write.lane != nr)
+                    && self.covered_at(other, clip, to).is_none()
                 {
                     writes.push(Write { lane: nr, clip });
                 }

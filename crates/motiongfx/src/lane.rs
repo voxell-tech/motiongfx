@@ -318,9 +318,35 @@ impl<S: 'static> Lane<S> {
         Still::new(from, until)
     }
 
+    /// The same if nothing is seen of that clip since `covered`.
+    pub fn still_covered(
+        &self,
+        nr: Option<usize>,
+        covered: Duration,
+    ) -> Still {
+        let until = self.next_start(nr).map(Moment::after);
+        Still::new(Moment::after(covered), until)
+    }
+
     /// Whether its value at `to` can be another than what was written
     /// last. `nr` is the clip that has it at `to`.
     pub fn has_moved(
+        &self,
+        nr: Option<usize>,
+        seen: Seen,
+        to: Moment,
+    ) -> bool {
+        self.is_another(nr, seen, to)
+            || nr.is_some_and(|nr| {
+                seen.at.time != to.time
+                    && seen.at.time.min(to.time)
+                        < self.clips[nr].end()
+            })
+    }
+
+    /// Whether what was written last is of another clip than `nr`, or
+    /// was before a change to it.
+    pub fn is_another(
         &self,
         nr: Option<usize>,
         seen: Seen,
@@ -346,13 +372,7 @@ impl<S: 'static> Lane<S> {
         let was_over = self
             .next_start(nr)
             .is_some_and(|at| seen.at.has_started(at));
-        if !was_started || was_over {
-            return true;
-        }
-        nr.is_some_and(|nr| {
-            seen.at.time != to.time
-                && seen.at.time.min(to.time) < self.clips[nr].end()
-        })
+        !was_started || was_over
     }
 
     pub fn insert(&mut self, placed: Placed<S>) {

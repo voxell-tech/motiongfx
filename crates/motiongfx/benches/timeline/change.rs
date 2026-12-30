@@ -130,7 +130,41 @@ pub fn cases() -> Vec<Case> {
             ));
         }
     }
+    // Each swings until something moves all of it to where it stays.
+    let fields = 1_000;
+    cases.push(Case::new(
+        format!("at rest, once it repeated/{fields}"),
+        (1, "frame"),
+        move || {
+            let clips = (0..fields as u32).map(|id| {
+                let swing =
+                    to_x(id, 9.0).with_repeat(Repeat::forever());
+                let to = |_: &Point| Point { x: 5.0, y: 5.0 };
+                let all = act_with(Id(id), path!(Point), to, mix);
+                let clips = [swing.play(s(1)), all.play(s(1))];
+                clips.ord_flow(s(1))
+            });
+            let mut world: Points =
+                World(vec![Point::default(); fields]);
+            let mut timeline = Timeline::from(clips.ord_all());
+            let mut playhead = Playhead::new();
+            let mut frame = 0;
+            move || {
+                frame = (frame + 1) % 100_000;
+                let at = playhead.seek(s(3) + ms(16) * frame);
+                timeline.apply(at, &mut world);
+            }
+        },
+    ));
     cases
+}
+
+fn mix(a: &Point, b: &Point, t: f32) -> Point {
+    let number = |a: f32, b: f32| a + (b - a) * t;
+    Point {
+        x: number(a.x, b.x),
+        y: number(a.y, b.y),
+    }
 }
 
 fn live(
