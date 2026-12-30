@@ -22,6 +22,9 @@ pub(crate) trait Body<S>: ThreadSafe {
     /// Lets it start at a speed, which would take it to where it is in
     /// `source`.
     fn lead_to(&mut self, source: &S);
+    /// Lets it start at the speed it has, with a lead that is `to`
+    /// ahead and not `from`.
+    fn move_lead(&mut self, from: Duration, to: Option<Duration>);
     /// Writes the value it has at `at` into `source`.
     fn write(&self, clip: &Clip, at: Duration, source: &mut S);
     /// Writes where the speed it has at `at` would take it in `by`, if
@@ -76,6 +79,17 @@ where
         if let Some(transition) = &mut self.transition {
             transition.lead = Some(self.lens.get_ref(source).clone());
         }
+    }
+
+    fn move_lead(&mut self, from: Duration, to: Option<Duration>) {
+        let Some(transition) = &mut self.transition else {
+            return;
+        };
+        let lead = transition.lead.take().zip(to);
+        transition.lead = lead.map(|(lead, to)| {
+            let times = to.as_secs_f32() / from.as_secs_f32();
+            (self.interp)(&transition.from, &lead, times)
+        });
     }
 
     fn write(&self, clip: &Clip, at: Duration, source: &mut S) {
@@ -175,6 +189,16 @@ impl<S: 'static> Placed<S> {
         (self.clip.start, self.order, self.id)
     }
 
+    /// Changes it without a look at what it takes over from.
+    pub fn change(&mut self, clip: Clip) {
+        let (old, new) =
+            (self.clip.motion.lead(), clip.motion.lead());
+        if let Some(old) = old.filter(|_| old != new) {
+            self.body.move_lead(old, new);
+        }
+        self.set_clip(clip);
+    }
+
     /// Writes the value it has at `at` into `source`.
     pub fn write(&self, at: Duration, source: &mut S) {
         self.body.write(&self.clip, at, source);
@@ -212,7 +236,10 @@ pub(crate) struct Changed {
 
 pub(crate) struct Lane<S> {
     /// Its number in the store.
-    pub field: usize,
+    pub field: u32,
+    /// Whether what its first clip took over from is forgotten. The
+    /// clip keeps the value and the speed that it started with.
+    pub is_settled: bool,
     /// By [`Placed::key`].
     pub clips: Vec<Placed<S>>,
     /// The other lanes of the subject with a part of the same field.
@@ -314,15 +341,39 @@ impl<S: 'static> Lane<S> {
             // Most have one, and many never get another.
             self.clips.reserve_exact(1);
         }
+        self.is_settled &= at > 0;
         self.clips.insert(at, placed);
     }
 
     pub fn remove(&mut self, id: ClipId) -> Option<Placed<S>> {
         let at =
             self.clips.iter().position(|placed| placed.id == id)?;
+        self.is_settled &= at > 0;
         let placed = self.clips.remove(at);
         self.mark_dirty(placed.start());
         Some(placed)
+    }
+
+    pub fn edit(
+        &mut self,
+        id: ClipId,
+        edit: &mut dyn FnMut(&mut Clip, &mut u64),
+    ) {
+        let first = self.clips.first().map(|placed| placed.id);
+        let settled = first.filter(|_| self.is_settled);
+        let Some(mut placed) = self.remove(id) else {
+            return;
+        };
+        let mut clip = *placed.clip();
+        edit(&mut clip, &mut placed.order);
+        if settled == Some(id) {
+            placed.change(clip);
+        } else {
+            placed.set_clip(clip);
+        }
+        self.insert(placed);
+        self.is_settled =
+            settled.is_some_and(|id| self.clips[0].id == id);
     }
 }
 

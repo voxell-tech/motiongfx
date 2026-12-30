@@ -456,6 +456,81 @@ fn who_is_behind_sees_what_was_forgotten() {
     assert_eq!(writes, [now.0.writes, late.0.writes]);
 }
 
+/// What a clip took over from can be forgotten, and the clip still
+/// starts with the value and the speed that it did.
+#[test]
+fn a_change_after_forgetting_is_the_same_as_before() {
+    let start = world_starting_at(vec3(1.0, 2.0, 3.0));
+    for seed in 1..=300 {
+        let mut random = Random(seed * 0x9e37_79b9);
+        let mut timelines = [Timeline::new(), Timeline::new()];
+        for _ in 0..12 {
+            let spec = random.spec();
+            for timeline in &mut timelines {
+                timeline.insert(spec.start, spec.fragment());
+            }
+        }
+        let [whole, short] = &mut timelines;
+        whole.capture(&start);
+        short.capture(&start);
+        let at = random.time();
+        short.forget_before(at);
+        let mut running = short.clips();
+        running.retain(|placed| placed.clip.start <= at);
+        for placed in running {
+            if random.below(2) == 0 {
+                let until = at + ms(9) + random.time() / 4;
+                assert!(whole.stop(placed.id, until));
+                assert!(short.stop(placed.id, until));
+            }
+        }
+        let spec = random.spec();
+        whole.insert(at + spec.start, spec.fragment());
+        short.insert(at + spec.start, spec.fragment());
+        for later in (0..12_000).step_by(300).map(ms) {
+            let [whole, short] = [&mut *whole, &mut *short]
+                .map(|t| {
+                    [CUBE, BALL]
+                        .map(|id| t.source_at(&id, at + later))
+                })
+                .map(|all: [Option<Transform>; 2]| all);
+            assert_eq!(whole, short, "seed {seed}, {later:?}");
+        }
+    }
+}
+
+#[test]
+fn what_runs_can_be_changed_after_forgetting() {
+    let make = || {
+        let linear = eased(1000, ease::linear);
+        let mut timeline = Timeline::from(x_to(10.0)(linear));
+        let on = eased(4000, ease::cubic::ease_in_out);
+        let id = timeline.insert(ms(500), x_to(20.0)(on))[0];
+        timeline.capture(&world_starting_at(Vec3::default()));
+        (timeline, id)
+    };
+    let (mut whole, id) = make();
+    let (mut short, _) = make();
+    assert_eq!(short.forget_before(s(2)).len(), 1);
+    for motion in [
+        eased(3000, ease::cubic::ease_in_out),
+        eased(9000, ease::cubic::ease_in_out),
+        Motion::Spring(Spring::new(5.0, 1.0)),
+    ] {
+        whole.set_motion(id, motion);
+        short.set_motion(id, motion);
+        for at in (2000..9000).step_by(100).map(ms) {
+            assert_near(x_at(&mut whole, at), x_at(&mut short, at));
+        }
+    }
+    // Without it, the one before it would have got there by now.
+    assert!(whole.remove(id) && short.remove(id));
+    assert_eq!(
+        [x_at(&mut whole, s(2)), x_at(&mut short, s(2))],
+        [10.0; 2]
+    );
+}
+
 /// A move from someone who dragged it before anything was planned for
 /// it: what they made of it is what it starts from.
 #[test]

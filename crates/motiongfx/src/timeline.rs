@@ -236,8 +236,10 @@ impl<W: 'static> Timeline<W> {
 
     /// Drops the clips that have no part in any moment from `at` on,
     /// so a timeline that goes on for hours stays as small as what
-    /// moves in it. What they made of their fields stays. Returns
-    /// their ids; the moments before `at` are lost.
+    /// moves in it. What they made of their fields stays, and what
+    /// took over from them keeps the value and the speed that it
+    /// started with. Returns their ids; the moments before `at` are
+    /// lost.
     pub fn forget_before(&mut self, at: Duration) -> Vec<ClipId> {
         self.bake();
         let mut forgotten = Vec::new();

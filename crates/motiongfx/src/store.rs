@@ -268,7 +268,7 @@ impl<I: SubjectId, S: Clone + ThreadSafe> SourceStore<I, S> {
                         lane.clips[clip].write(to.time, source);
                     }
                     None => {
-                        let field = &self.fields[lane.field];
+                        let field = &self.fields[lane.field as usize];
                         field.lens.copy(baseline, source);
                     }
                 }
@@ -278,10 +278,10 @@ impl<I: SubjectId, S: Clone + ThreadSafe> SourceStore<I, S> {
     }
 }
 
-/// Kept from one subject to the next while baking.
+/// Kept from one subject to the next, to spare allocations.
 #[derive(Default)]
 struct Todo {
-    /// The clips to bake: the lane and the place on it.
+    /// The clips to bake or to forget: the lane and the place on it.
     clips: Vec<(Key, usize, usize)>,
     /// What a clip takes over from, likewise.
     earlier: Vec<(Key, usize, usize)>,
@@ -290,13 +290,14 @@ struct Todo {
 impl<I, S: Clone + ThreadSafe> Subject<I, S> {
     fn lane(&mut self, field: usize, fields: &[FieldOf<S>]) -> usize {
         let existing =
-            self.lanes.iter().position(|lane| lane.field == field);
+            self.lanes.iter().position(|l| l.field as usize == field);
         existing.unwrap_or_else(|| {
             let nr = self.lanes.len();
             let path = |nr: usize| fields[nr].field.field_path();
             let mut aliases = Vec::new();
             for (other, lane) in self.lanes.iter_mut().enumerate() {
-                if is_aliasing(path(lane.field), path(field)) {
+                if is_aliasing(path(lane.field as usize), path(field))
+                {
                     lane.aliases.push(nr);
                     aliases.push(other);
                     self.is_overlapping = true;
@@ -307,7 +308,8 @@ impl<I, S: Clone + ThreadSafe> Subject<I, S> {
                 self.lanes.reserve_exact(1);
             }
             self.lanes.push(Lane {
-                field,
+                field: field as u32,
+                is_settled: false,
                 clips: Vec::new(),
                 aliases,
                 dirty_from: None,
@@ -362,7 +364,8 @@ impl<I, S: Clone + ThreadSafe> Subject<I, S> {
             };
             let first = lane
                 .clips
-                .partition_point(|placed| placed.start() < from);
+                .partition_point(|placed| placed.start() < from)
+                .max(usize::from(lane.is_settled));
             let clips = lane.clips.iter().enumerate().skip(first);
             todo.clips
                 .extend(clips.map(|(at, clip)| (clip.key(), nr, at)));
@@ -505,59 +508,66 @@ impl<I, S: Clone + ThreadSafe> Subject<I, S> {
     fn forget_before(
         &mut self,
         at: Duration,
+        todo: &mut Todo,
         forgotten: &mut Vec<ClipId>,
     ) {
         let Some(baseline) = &mut self.baseline else {
             return;
         };
-        let now = Moment::after(at);
-        // One at rest stays as long as one with a part of its field
-        // does, which would be written over it.
-        let mut stays = self
-            .lanes
-            .iter()
-            .map(|lane| {
-                let placed = lane.at(now);
-                placed.is_some_and(|placed| placed.end() > at)
-            })
-            .collect::<Vec<_>>();
-        if self.is_overlapping {
-            spread(&self.lanes, &mut stays);
-        }
-        let mut done = self
-            .lanes
-            .iter()
-            .zip(&stays)
-            .filter(|(_, stays)| !**stays)
-            .filter_map(|(lane, _)| lane.at(now))
-            .collect::<Vec<_>>();
-        done.sort_unstable_by_key(|placed| placed.key());
-        for placed in done {
-            placed.write(at, baseline);
-        }
-        for (lane, stays) in self.lanes.iter_mut().zip(stays) {
-            let started =
-                lane.clips.partition_point(|p| p.start() <= at);
-            let count = started.saturating_sub(usize::from(stays));
-            if !stays && let Some(last) = started.checked_sub(1) {
-                let rests = lane.clips[last].rests_from();
-                lane.forgotten = Still::count(rests).unwrap_or(0);
+        let Todo { clips, earlier } = todo;
+        clips.clear();
+        // What starts at `at` can still be taken over then, at the
+        // speed of what it took over from.
+        for (nr, lane) in self.lanes.iter().enumerate() {
+            if let Some(at) = lane.nr_at(Moment::before(at)) {
+                clips.push((lane.clips[at].key(), nr, at));
             }
+        }
+        clips.sort_unstable();
+        // One at rest stays as long as it is over a part of one that
+        // stays.
+        let kept = earlier;
+        kept.clear();
+        for &(key, nr, last) in &*clips {
+            let lane = &self.lanes[nr];
+            let is_over = |&(_, other, _): &(Key, usize, usize)| {
+                lane.aliases.contains(&other)
+            };
+            if lane.clips[last].end() > at || kept.iter().any(is_over)
+            {
+                kept.push((key, nr, last));
+            }
+        }
+        // What the others made of their fields is what is there before
+        // anything else moves them.
+        clips.retain_mut(|(key, nr, last)| {
+            if kept.iter().all(|(_, kept, _)| kept != nr) {
+                return true;
+            }
+            let before = last.checked_sub(1);
+            before.is_some_and(|before| {
+                (*key, *last) =
+                    (self.lanes[*nr].clips[before].key(), before);
+                true
+            })
+        });
+        clips.sort_unstable();
+        for &(_, nr, last) in &*clips {
+            let lane = &mut self.lanes[nr];
+            let placed = &lane.clips[last];
+            placed.write(at, baseline);
+            let rests = placed.rests_from().min(Moment::after(at));
+            lane.forgotten = Still::count(rests).unwrap_or(0);
             forgotten.extend(
-                lane.clips.drain(..count).map(|placed| placed.id),
+                lane.clips.drain(..=last).map(|placed| placed.id),
             );
         }
-    }
-}
-
-/// Marks the lanes that share a part of their field with a marked one,
-/// and those that share one with these.
-fn spread<S>(lanes: &[Lane<S>], marked: &mut [bool]) {
-    while let Some(next) = (0..lanes.len()).find(|&nr| {
-        let mut aliases = lanes[nr].aliases.iter();
-        !marked[nr] && aliases.any(|&other| marked[other])
-    }) {
-        marked[next] = true;
+        for &(_, nr, _) in &*kept {
+            let lane = &mut self.lanes[nr];
+            lane.is_settled |= clips.iter().any(|(_, other, _)| {
+                *other == nr || lane.aliases.contains(other)
+            });
+        }
     }
 }
 
@@ -645,7 +655,7 @@ impl<I: SubjectId, S: Clone + ThreadSafe> SourceStore<I, S> {
             id: placed.id,
             clip: *placed.clip(),
             order: placed.order,
-            field: self.fields[lane.field].field,
+            field: self.fields[lane.field as usize].field,
             taken_over_at: next.filter(|at| *at < placed.end()),
         }
     }
@@ -756,13 +766,7 @@ where
         let (subject, lane) = (at.subject as usize, at.lane as usize);
         self.dirty.push(subject);
         if let Some(subject) = &mut self.subjects[subject] {
-            let lane = &mut subject.lanes[lane];
-            if let Some(mut placed) = lane.remove(id) {
-                let mut clip = *placed.clip();
-                edit(&mut clip, &mut placed.order);
-                placed.set_clip(clip);
-                lane.insert(placed);
-            }
+            subject.lanes[lane].edit(id, edit);
         }
     }
 
@@ -791,6 +795,7 @@ where
             let kept = lane
                 .clips
                 .partition_point(|placed| placed.start() <= at);
+            lane.is_settled &= kept > 0;
             if let Some(first) = lane.clips.get(kept) {
                 lane.mark_dirty(first.start());
                 self.dirty.push(nr);
@@ -824,13 +829,14 @@ where
         at: Duration,
         forgotten: &mut Vec<ClipId>,
     ) {
+        let mut todo = Todo::default();
         self.times.visit(
             |times| times.forgets > at,
             |nr| {
                 let Some(subject) = &mut self.subjects[nr] else {
                     return Times::NOTHING;
                 };
-                subject.forget_before(at, forgotten);
+                subject.forget_before(at, &mut todo, forgotten);
                 subject.times()
             },
         );
