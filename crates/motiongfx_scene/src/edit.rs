@@ -30,7 +30,7 @@ pub enum Place {
 /// Unlike a scene that is loaded, an edit is refused if it makes no
 /// sense, with what is wrong about it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "edit", rename_all = "snake_case")]
+#[serde(tag = "edit", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Edit {
     /// Adds a node with everything in it.
     Insert {

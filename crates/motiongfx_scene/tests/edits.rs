@@ -295,6 +295,16 @@ fn a_refused_edit_says_what_to_do() {
     assert_eq!(scene, before);
 }
 
+/// Otherwise it would do something else than what is meant: without
+/// its `in` this moves the node to the top.
+#[test]
+fn a_mistake_in_an_edit_is_refused() {
+    let edit = json!({ "edit": "move", "id": "a", "inn": "b" });
+    let refused = serde_json::from_value::<Edit>(edit).unwrap_err();
+    let said = refused.to_string();
+    assert!(said.starts_with("unknown field `inn`"), "{said}");
+}
+
 /// Several act at once on what plays: only what they change is
 /// touched.
 #[test]
