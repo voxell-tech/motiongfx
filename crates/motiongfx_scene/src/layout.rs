@@ -10,7 +10,7 @@ use hashbrown::HashSet;
 use crate::motions::Motions;
 use crate::names::NodeId;
 use crate::node::{Kind, Node, RepeatSpec};
-use crate::scene::{DEEPEST, Scene, Tree};
+use crate::scene::{DEEPEST, Named, Scene, Tree};
 
 /// Something in a scene that cannot be played as it is. The rest of
 /// the scene plays.
@@ -63,26 +63,40 @@ struct Placing<'a> {
     motions: &'a Motions,
     placed: HashSet<&'a NodeId>,
     layout: Layout,
+    /// Those of the layout.
+    nodes: Vec<&'a Node>,
 }
 
 impl Layout {
     pub fn new(scene: &Scene, motions: &Motions) -> Self {
+        Self::with_nodes(scene, motions).0
+    }
+
+    /// Also returns the node of each of [`Self::nodes`].
+    pub(crate) fn with_nodes<'a>(
+        scene: &'a Scene,
+        motions: &'a Motions,
+    ) -> (Self, Vec<&'a Node>) {
+        let count = scene.nodes.len();
         let mut placing = Placing {
             scene,
             tree: scene.tree(),
             motions,
-            placed: HashSet::default(),
-            layout: Self::default(),
+            placed: HashSet::with_capacity(count),
+            layout: Self {
+                nodes: Vec::with_capacity(count),
+                ..Self::default()
+            },
+            nodes: Vec::with_capacity(count),
         };
-        let mut duration = Duration::ZERO;
-        for id in placing.children(None) {
-            let end =
-                placing.place(id, Duration::ZERO, Duration::ZERO, 0);
+        let (start, mut duration) = (Duration::ZERO, Duration::ZERO);
+        for node in placing.children(None) {
+            let end = placing.place(node, start, start, 0);
             duration = duration.max(end);
         }
         placing.layout.duration = duration;
         placing.report_lost();
-        placing.layout
+        (placing.layout, placing.nodes)
     }
 
     /// The nodes that are on at `time`, the outer ones first.
@@ -185,11 +199,8 @@ fn write_details(text: &mut String, node: &Node) -> fmt::Result {
 }
 
 impl<'a> Placing<'a> {
-    fn children(
-        &self,
-        parent: Option<&'a NodeId>,
-    ) -> Vec<&'a NodeId> {
-        self.tree.children(parent).collect()
+    fn children(&self, parent: Option<&'a NodeId>) -> Vec<Named<'a>> {
+        self.tree.children(parent).to_vec()
     }
 
     fn report(&mut self, node: &NodeId, what: String) {
@@ -203,13 +214,12 @@ impl<'a> Placing<'a> {
     /// `earliest` whatever its delay. Returns its end.
     fn place(
         &mut self,
-        id: &'a NodeId,
+        (id, node): Named<'a>,
         at: Duration,
         earliest: Duration,
         depth: usize,
     ) -> Duration {
         self.placed.insert(id);
-        let node = &self.scene.nodes[id];
         for what in node.problems() {
             self.report(id, what);
         }
@@ -221,6 +231,7 @@ impl<'a> Placing<'a> {
             start,
             duration: Duration::ZERO,
         });
+        self.nodes.push(node);
         let is_group = node.kind.is_some_and(Kind::is_group);
         let mut children = self.children(Some(id));
         if !children.is_empty() && (!is_group || depth >= DEEPEST) {
@@ -232,7 +243,7 @@ impl<'a> Placing<'a> {
                 }
             };
             self.report(id, what.to_string());
-            for id in children.drain(..) {
+            for (id, _) in children.drain(..) {
                 self.leave_out(id);
             }
         }
@@ -262,7 +273,9 @@ impl<'a> Placing<'a> {
                 }
                 last
             }
-            Some(Kind::Act) => start.saturating_add(self.length(id)),
+            Some(Kind::Act) => {
+                start.saturating_add(self.length(id, node))
+            }
             Some(Kind::Pause) => self.shift(id, start, node.secs),
             Some(Kind::Scene) => {
                 if let Some(scene) = &node.scene {
@@ -299,8 +312,7 @@ impl<'a> Placing<'a> {
         }
     }
 
-    fn length(&mut self, id: &NodeId) -> Duration {
-        let node = &self.scene.nodes[id];
+    fn length(&mut self, id: &NodeId, node: &Node) -> Duration {
         let motion = match self.motions.find(node.motion.as_ref()) {
             Ok(motion) => motion,
             Err(what) => {
@@ -321,7 +333,8 @@ impl<'a> Placing<'a> {
         let mut ids = Vec::from([id]);
         while let Some(id) = ids.pop() {
             if self.placed.insert(id) {
-                ids.extend(self.children(Some(id)));
+                let children = self.tree.children(Some(id)).iter();
+                ids.extend(children.map(|(id, _)| *id));
             }
         }
     }
@@ -329,6 +342,9 @@ impl<'a> Placing<'a> {
     /// Says which nodes are nowhere: two people can put two nodes into
     /// each other, or something into what another one takes away.
     fn report_lost(&mut self) {
+        if self.placed.len() == self.scene.nodes.len() {
+            return;
+        }
         for (id, node) in &self.scene.nodes {
             if let Some(parent) = &node.parent
                 && !self.placed.contains(id)

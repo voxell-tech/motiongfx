@@ -200,7 +200,7 @@ macro_rules! properties {
             fn from(mut map: Map<String, Value>) -> Self {
                 let mut node = Self::default();
                 $(if let Some(value) = map.remove($name) {
-                    match serde_json::from_value(value.clone()) {
+                    match Deserialize::deserialize(&value) {
                         Ok(value) => node.$field = value,
                         Err(_) => {
                             map.insert($name.into(), value);
@@ -215,11 +215,10 @@ macro_rules! properties {
         impl Node {
             /// The names of the properties that say something.
             fn given(&self) -> impl Iterator<Item = &'static str> {
-                let default = Self::default();
-                [$((
-                    $name,
-                    self.$field != default.$field,
-                )),*]
+                fn is_given<T: Default + PartialEq>(value: &T) -> bool {
+                    *value != T::default()
+                }
+                [$(($name, is_given(&self.$field))),*]
                 .into_iter()
                 .filter_map(|(name, is_given)| is_given.then_some(name))
             }

@@ -16,7 +16,6 @@ use crate::registry::SceneRegistry;
 use crate::scene::Scene;
 
 /// What a clip was made from.
-#[derive(Clone, PartialEq)]
 struct Made {
     subject: Option<SubjectName>,
     field: Option<String>,
@@ -36,6 +35,15 @@ impl Made {
             repeat: node.repeat,
             alternate: node.alternate,
         }
+    }
+
+    fn is_from(&self, node: &Node) -> bool {
+        self.subject == node.subject
+            && self.field == node.field
+            && self.to == node.to
+            && self.by == node.by
+            && self.repeat == node.repeat
+            && self.alternate == node.alternate
     }
 }
 
@@ -96,7 +104,9 @@ impl<W: 'static> SceneTimeline<W> {
         registry: &SceneRegistry<W>,
     ) {
         self.updates += 1;
-        self.layout = Layout::new(scene, &registry.motions);
+        let nodes;
+        (self.layout, nodes) =
+            Layout::with_nodes(scene, &registry.motions);
         let mut problems = Vec::new();
         let mut order = 0;
         for (subject, fields) in &scene.stage {
@@ -124,8 +134,8 @@ impl<W: 'static> SceneTimeline<W> {
             }
         }
         self.timeline.clear_markers();
-        for placed in core::mem::take(&mut self.layout.nodes) {
-            let node = &scene.nodes[&placed.id];
+        let all = core::mem::take(&mut self.layout.nodes);
+        for (placed, node) in all.iter().zip(nodes) {
             if node.kind == Some(Kind::Mark) {
                 self.timeline.add_marker(Marker {
                     at: placed.start,
@@ -154,8 +164,8 @@ impl<W: 'static> SceneTimeline<W> {
                 }
             }
             order += 1;
-            self.layout.nodes.push(placed);
         }
+        self.layout.nodes = all;
         self.layout.problems.extend(problems);
         let gone =
             self.bound.extract_if(|_, b| b.update != self.updates);
@@ -174,10 +184,9 @@ impl<W: 'static> SceneTimeline<W> {
         order: u64,
         registry: &SceneRegistry<W>,
     ) -> Result<(), String> {
-        let made = Made::from_node(node);
         let timeline = &mut self.timeline;
         if let Some(bound) = self.bound.get_mut(&origin)
-            && bound.made == made
+            && bound.made.is_from(node)
         {
             let clip = bound.clip;
             if bound.motion != node.motion {
@@ -206,7 +215,7 @@ impl<W: 'static> SceneTimeline<W> {
             origin,
             Bound {
                 clip,
-                made,
+                made: Made::from_node(node),
                 motion: node.motion.clone(),
                 start,
                 order,

@@ -49,10 +49,12 @@ impl Scene {
         for (id, node) in &self.nodes {
             let siblings =
                 children.entry(node.parent.as_ref()).or_default();
-            siblings.push((&*node.order, id));
+            siblings.push((id, node));
         }
         for siblings in children.values_mut() {
-            siblings.sort_unstable();
+            siblings.sort_unstable_by_key(|(id, node)| {
+                (&*node.order, *id)
+            });
         }
         Tree { children }
     }
@@ -72,7 +74,7 @@ impl Scene {
     pub fn branch(&self, id: &NodeId) -> Option<Branch> {
         self.nodes
             .get(id)
-            .map(|node| self.tree().branch(self, id, node, 0))
+            .map(|node| self.tree().branch(id, node, 0))
     }
 }
 
@@ -80,44 +82,35 @@ impl Scene {
 /// much, and a file can ask for any.
 pub(crate) const DEEPEST: usize = 128;
 
+/// A node with its id.
+pub(crate) type Named<'a> = (&'a NodeId, &'a Node);
+
 pub(crate) struct Tree<'a> {
-    children: HashMap<Option<&'a NodeId>, Vec<(&'a str, &'a NodeId)>>,
+    children: HashMap<Option<&'a NodeId>, Vec<Named<'a>>>,
 }
 
 impl<'a> Tree<'a> {
     pub fn children(
         &self,
         parent: Option<&'a NodeId>,
-    ) -> impl ExactSizeIterator<Item = &'a NodeId> + '_ {
+    ) -> &[Named<'a>] {
         let children = self.children.get(&parent);
-        children
-            .map(|children| &children[..])
-            .unwrap_or_default()
-            .iter()
-            .map(|(_, id)| *id)
+        children.map(|children| &children[..]).unwrap_or_default()
     }
 
     fn branch(
         &self,
-        scene: &'a Scene,
         id: &'a NodeId,
         node: &Node,
         depth: usize,
     ) -> Branch {
-        let children = self.children(Some(id));
+        let children = self.children(Some(id)).iter();
         Branch {
             id: Some(id.clone()),
             node: node.clone(),
             children: children
                 .filter(|_| depth < DEEPEST)
-                .map(|id| {
-                    self.branch(
-                        scene,
-                        id,
-                        &scene.nodes[id],
-                        depth + 1,
-                    )
-                })
+                .map(|(id, node)| self.branch(id, node, depth + 1))
                 .collect(),
         }
     }
