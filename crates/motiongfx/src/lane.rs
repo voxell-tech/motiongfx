@@ -201,9 +201,11 @@ impl<S: 'static> Lane<S> {
     /// The number of the clip that has the field at `at`: the last one
     /// to start.
     pub fn nr_at(&self, at: Moment) -> Option<usize> {
-        let started = self
-            .clips
-            .partition_point(|placed| at.has_started(placed.start()));
+        let started = if at.is_before {
+            self.clips.partition_point(|p| p.start() < at.time)
+        } else {
+            self.clips.partition_point(|p| p.start() <= at.time)
+        };
         started.checked_sub(1)
     }
 
@@ -220,18 +222,16 @@ impl<S: 'static> Lane<S> {
     /// From when until when its value is what it is at `at`. `nr` is
     /// the clip that has it then.
     pub fn still(&self, nr: Option<usize>, at: Moment) -> Still {
-        let until = self.next_start(nr).map(Moment::after);
-        let Some(nr) = nr else {
-            let start = Moment::before(Duration::ZERO);
-            return Still::new(start, until);
+        let from = match nr.map(|nr| &self.clips[nr]) {
+            Some(placed) if at.time < placed.end() => {
+                return Still::NEVER;
+            }
+            Some(placed) => Moment::after(placed.start())
+                .max(Moment::before(placed.end())),
+            None => Moment::before(Duration::ZERO),
         };
-        let (start, end) =
-            (self.clips[nr].start(), self.clips[nr].end());
-        if at.time < end {
-            return Still::NEVER;
-        }
-        let done = Moment::after(start).max(Moment::before(end));
-        Still::new(done, until)
+        let until = self.next_start(nr).map(Moment::after);
+        Still::new(from, until)
     }
 
     /// Whether its value at `to` can be another than what was written
