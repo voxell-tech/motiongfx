@@ -16,7 +16,7 @@ use crate::clip::{Clip, ClipId};
 use crate::lane::{
     Alias, Changed, CopyField, Key, Lane, Placed, Write, is_aliasing,
 };
-use crate::playhead::{Moment, Seen, Still};
+use crate::playhead::{Moment, Seen, Shown, Still};
 use crate::subject::SubjectId;
 use crate::world::SubjectSource;
 
@@ -231,8 +231,38 @@ impl<I: SubjectId, S: Clone + ThreadSafe> SourceStore<I, S> {
             .collect()
     }
 
+    /// Writes all of a subject that a world did not have before.
+    /// Returns whether it does now.
+    fn show_anew<W: SubjectSource<I, S>>(
+        &self,
+        subject: usize,
+        to: Moment,
+        world: &mut W,
+    ) -> bool {
+        let Some(subject) = &self.subjects[subject] else {
+            return true;
+        };
+        let id = subject.id.clone();
+        if world.get_source(id.clone()).is_none() {
+            return false;
+        }
+        let Some(made) = self.source_at(&id, to) else {
+            return true;
+        };
+        world.apply_source(id, |source| {
+            for lane in &subject.lanes {
+                if subject.is_written(lane, lane.nr_at(to)) {
+                    let field = &self.fields[lane.field as usize];
+                    field.lens.copy(&made, source);
+                }
+            }
+        });
+        true
+    }
+
     /// Writes what has moved of a subject since `seen`. Returns from
-    /// when until when it is what it is then.
+    /// when until when it is what it is then, and `None` if the world
+    /// does not have it.
     fn show<W: SubjectSource<I, S>>(
         &self,
         subject: usize,
@@ -240,13 +270,13 @@ impl<I: SubjectId, S: Clone + ThreadSafe> SourceStore<I, S> {
         to: Moment,
         world: &mut W,
         writes: &mut Vec<Write>,
-    ) -> Still {
+    ) -> Option<Still> {
         // One that is still missing has changed once it is there.
         let Some(subject) = &self.subjects[subject] else {
-            return Still::NOTHING;
+            return Some(Still::NOTHING);
         };
         let Some(baseline) = &subject.baseline else {
-            return Still::NOTHING;
+            return Some(Still::NOTHING);
         };
         writes.clear();
         let is_another_time =
@@ -256,7 +286,7 @@ impl<I: SubjectId, S: Clone + ThreadSafe> SourceStore<I, S> {
             let clip = lane.nr_at(to);
             let now = lane.still(clip, to);
             still = still.merge(now);
-            if subject.is_released && lane.is_free && clip.is_none() {
+            if !subject.is_written(lane, clip) {
                 continue;
             }
             if (now == Still::NEVER && is_another_time)
@@ -267,7 +297,7 @@ impl<I: SubjectId, S: Clone + ThreadSafe> SourceStore<I, S> {
             }
         }
         if writes.is_empty() {
-            return still;
+            return Some(still);
         }
         if subject.is_overlapping {
             subject.add_aliases(to, writes);
@@ -285,8 +315,8 @@ impl<I: SubjectId, S: Clone + ThreadSafe> SourceStore<I, S> {
                     }
                 }
             }
-        });
-        still
+        })?;
+        Some(still)
     }
 }
 
@@ -338,6 +368,16 @@ impl<I, S: Clone + ThreadSafe> Subject<I, S> {
             });
             nr
         })
+    }
+
+    /// Whether a field is written while `clip` has it. One that is
+    /// released is the world's until the next one starts.
+    fn is_written(
+        &self,
+        lane: &Lane<S>,
+        clip: Option<usize>,
+    ) -> bool {
+        !self.is_released || !lane.is_free || clip.is_some()
     }
 
     /// Takes `source` for what its free fields are.
@@ -669,7 +709,7 @@ pub(crate) trait Store<W>: Any + ThreadSafe {
         seen: Option<Seen>,
         to: Moment,
         world: &mut W,
-        still: &mut Blocks<Still>,
+        shown: &mut Shown,
         writes: &mut Vec<Write>,
     );
     fn remove(&mut self, at: Location, id: ClipId);
@@ -802,9 +842,13 @@ where
         seen: Option<Seen>,
         to: Moment,
         world: &mut W,
-        still: &mut Blocks<Still>,
+        shown: &mut Shown,
         writes: &mut Vec<Write>,
     ) {
+        let Shown { still, missed } = shown;
+        if seen.is_none() {
+            missed.clear();
+        }
         let changes =
             seen.and_then(|seen| self.changes.since(seen.revision));
         if let Some(changes) = changes {
@@ -817,10 +861,25 @@ where
         } else {
             still.fill(self.subjects.len(), Still::NEVER);
         }
+        missed.retain(|&nr| {
+            let is_back = self.show_anew(nr, to, world);
+            let known = match is_back {
+                true => Still::NEVER,
+                false => Still::NOTHING,
+            };
+            still.set(nr, known);
+            !is_back
+        });
         let at = Still::count(to);
         still.visit(
             |still| at.is_some_and(|at| still.contains(at)),
-            |nr| self.show(nr, seen, to, world, writes),
+            |nr| {
+                let shown = self.show(nr, seen, to, world, writes);
+                shown.unwrap_or_else(|| {
+                    missed.push(nr);
+                    Still::NOTHING
+                })
+            },
         );
     }
 

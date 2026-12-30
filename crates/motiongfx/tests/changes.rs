@@ -296,6 +296,47 @@ fn a_subject_can_come_later_and_go_again() {
     assert_eq!(world.subjects[&BALL].scale, 2.0);
 }
 
+/// Where the playhead rests, and whatever else changes until then.
+#[test]
+fn what_a_subject_misses_is_written_once_it_is_back() {
+    let ease = |to| x_to(to)(eased(1000, ease::linear));
+    let mut world = world_starting_at(vec3(1.0, 0.0, 0.0));
+    let mut timeline = Timeline::from(ease(5.0));
+    timeline.insert(s(3), ease(9.0));
+    let mut playhead = Playhead::new();
+    timeline.apply(&mut playhead, &mut world);
+    let slides = [(ms(500), 3.0), (s(2), 5.0), (ms(3500), 7.0)];
+    for (nr, (at, expected)) in slides.into_iter().enumerate() {
+        let cube = world.subjects.remove(&CUBE).unwrap();
+        timeline.apply(playhead.seek(at), &mut world);
+        timeline.apply(&mut playhead, &mut world);
+        if nr == 1 {
+            timeline.insert(s(6), ease(0.0));
+            timeline.apply(&mut playhead, &mut world);
+        }
+        assert!(!world.subjects.contains_key(&CUBE));
+
+        world.subjects.insert(CUBE, Transform::default());
+        timeline.apply(&mut playhead, &mut world);
+        let made_anew = world.subjects[&CUBE];
+        assert_eq!(made_anew.translation.x, expected, "{at:?}");
+        // What nothing moves is nobody's.
+        assert_eq!(made_anew.scale, 0.0);
+        assert_eq!(cube.scale, f32::from(nr == 0));
+
+        // Then it is at rest, or free, as before.
+        world.writes = 0;
+        timeline.apply(&mut playhead, &mut world);
+        assert_eq!(world.writes, 0);
+    }
+
+    // Another timeline has subjects of its own.
+    world.subjects.clear();
+    timeline.apply(playhead.seek(s(4)), &mut world);
+    let nothing = Fragment::<World>::default();
+    Timeline::from(nothing).apply(&mut playhead, &mut world);
+}
+
 #[test]
 fn a_timeline_lasts_as_long_without_a_subject() {
     let mut world = world_starting_at(Vec3::default());

@@ -122,13 +122,20 @@ pub(crate) struct Seen {
     pub revision: u64,
 }
 
-/// What is known from the frames before, so that the next one only
-/// looks at what moves in it.
+/// What is known of the subjects of a store from the frames before, so
+/// that the next one only looks at what moves in it.
+#[derive(Default)]
+pub(crate) struct Shown {
+    /// When each is still, around what was seen last.
+    pub still: Blocks<Still>,
+    /// Those that the world did not have when they were to be written.
+    pub missed: Vec<usize>,
+}
+
 #[derive(Default)]
 pub(crate) struct Memory {
-    /// When the subjects of each store are still, around what was seen
-    /// last.
-    pub still: Vec<Blocks<Still>>,
+    /// Of each store.
+    pub shown: Vec<Shown>,
     /// Kept to spare allocations.
     pub writes: Vec<Write>,
 }
@@ -258,7 +265,8 @@ impl Playhead {
     }
 
     /// Writes every field the next time, for a world that was made
-    /// anew or that something else has written.
+    /// anew, as a whole or a subject that was at rest, or that
+    /// something else has written.
     pub fn forget_world(&mut self) {
         self.seen = None;
     }

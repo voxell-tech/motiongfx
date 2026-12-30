@@ -11,10 +11,9 @@ use field_path::field::UntypedField;
 use hashbrown::HashMap;
 
 use crate::ThreadSafe;
-use crate::blocks::Blocks;
 use crate::clip::{Clip, ClipId, Motion};
 use crate::fragment::Fragment;
-use crate::playhead::{Memory, Moment, Playhead, Seen};
+use crate::playhead::{Memory, Moment, Playhead, Seen, Shown};
 use crate::store::{Info, Location, SourceStore, Store};
 use crate::subject::SubjectId;
 use crate::world::SubjectSource;
@@ -347,7 +346,8 @@ impl<W: 'static> Timeline<W> {
     /// Writes into `world` what every field is where `playhead` is.
     /// Fields that nothing has moved since the last time are left
     /// alone, so they are free for something else once their clips are
-    /// done.
+    /// done. A subject that `world` does not have is written once it
+    /// does.
     pub fn apply(&mut self, playhead: &mut Playhead, world: &mut W) {
         self.capture(world);
         self.bake();
@@ -390,15 +390,16 @@ impl<W: 'static> Timeline<W> {
         let at = playhead.moment();
         let seen = playhead.seen;
         let seen = seen.filter(|seen| seen.timeline == self.nr);
+        let Memory { shown, writes } = &mut playhead.memory;
         if seen.is_some_and(|seen| {
             seen.at == at && seen.revision == self.revision
-        }) {
+        }) && shown.iter().all(|shown| shown.missed.is_empty())
+        {
             return;
         }
-        let Memory { still, writes } = &mut playhead.memory;
-        still.resize_with(self.stores.len(), Blocks::default);
-        for ((_, store), still) in self.stores.iter().zip(still) {
-            store.sample(seen, at, world, still, writes);
+        shown.resize_with(self.stores.len(), Shown::default);
+        for ((_, store), shown) in self.stores.iter().zip(shown) {
+            store.sample(seen, at, world, shown, writes);
         }
         playhead.seen = Some(Seen {
             at,
