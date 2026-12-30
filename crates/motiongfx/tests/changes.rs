@@ -734,6 +734,20 @@ fn what_is_cued_for_nobody_is_released() {
     }
 }
 
+/// It has no clip that says when there is something to forget.
+#[test]
+fn a_subject_whose_clip_was_taken_back_is_released() {
+    let mut world = world_starting_at(Vec3::default());
+    let mut live = LiveTimeline::<World>::new();
+    let grow = act(CUBE, path!(Transform.scale), by(1.0));
+    let ids = live.cue_at(s(5), grow.play(s(1)));
+    live.apply(&mut Playhead::new(), &mut world);
+    assert!(live.take_back(ids[0]));
+    live.release(&world);
+    let mut timeline = live.into_timeline();
+    assert!(!timeline.set_baseline(&CUBE, Transform::default()));
+}
+
 /// A part of a field that repeats forever, until something takes over
 /// the whole field.
 #[test]
