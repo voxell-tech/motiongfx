@@ -6,7 +6,6 @@ use core::borrow::Borrow;
 use core::fmt;
 use core::ops::Deref;
 
-use hashbrown::HashSet;
 use serde::{Deserialize, Serialize};
 
 macro_rules! name {
@@ -115,16 +114,15 @@ impl Ids {
         Self { peer, next: 0 }
     }
 
-    /// The next id that is not in `taken`.
+    /// The next id that is not taken.
     pub(crate) fn make(
         &mut self,
         is_taken: impl Fn(&NodeId) -> bool,
-        taken: &HashSet<NodeId>,
     ) -> NodeId {
         loop {
             self.next += 1;
             let id = NodeId::from(id_of(self.peer, self.next));
-            if !is_taken(&id) && !taken.contains(&id) {
+            if !is_taken(&id) {
                 return id;
             }
         }

@@ -53,7 +53,10 @@ impl Random {
     }
 
     fn edit(&mut self, scene: &Scene) -> Edit {
-        let ids = scene.nodes.keys().cloned().collect::<Vec<_>>();
+        let mut ids = scene.nodes.keys().cloned().collect::<Vec<_>>();
+        if let Some(Value::Object(others)) = scene.rest.get("nodes") {
+            ids.extend(others.keys().map(|id| id.as_str().into()));
+        }
         let parent = match self.below(4) {
             0 => None,
             _ => self.pick(&ids),
@@ -77,6 +80,11 @@ impl Random {
                     ("delay", json!(self.below(9))),
                     ("motion", json!("snappy")),
                     ("kind", json!("all")),
+                    ("kind", json!("pause")),
+                    ("secs", json!(self.below(9))),
+                    ("in", json!(self.pick(&ids))),
+                    ("note", Value::Null),
+                    ("order", Value::Null),
                 ];
                 let property = self.pick(&properties).unwrap();
                 Edit::Set {
@@ -104,13 +112,48 @@ impl Random {
     }
 }
 
+/// Written by hand, with everything wrong in it that can be.
+fn mistakes() -> Scene {
+    let act = |value: Value| {
+        json!({ "kind": "act", "subject": "title",
+            "field": "opacity", "in": "chain", "to": value })
+    };
+    common::scene(json!({
+        "name": "intro",
+        "nodes": {
+            "chain": { "kind": "chain" },
+            // Without an order.
+            "a": act(json!(1)),
+            "b": act(json!(2)),
+            "c": act(json!("three")),
+            "note": { "kind": "pause", "order": "a", "note": "ask" },
+            "late": { "kind": "pause", "order": "a", "secs": "long" },
+            "none": {},
+            "number": 5,
+            "list": ["chain"],
+            // In what is not there, in each other and in themselves.
+            "lost": { "kind": "chain", "in": "gone", "order": "z" },
+            "child": { "kind": "mark", "in": "lost", "order": 1 },
+            "x": { "kind": "chain", "in": "y", "delay": -1 },
+            "y": { "kind": "all", "in": "x" },
+            "in y": { "kind": "pause", "in": "y" },
+            "self": { "kind": "any", "in": "self" },
+            "in a pause": { "kind": "pause", "in": "late" },
+        },
+        "stage": { "title": "big", "point": { "opacity": 1 } },
+    }))
+}
+
 #[test]
 fn every_edit_can_be_taken_back() {
     let mut count = 0;
-    for seed in 1..=60 {
+    for seed in 1..=120 {
         let mut random = Random(seed * 0x9e37_79b9);
         let mut ids = Ids::new(seed);
-        let mut scene = Scene::default();
+        let mut scene = match seed % 2 {
+            0 => Scene::default(),
+            _ => mistakes(),
+        };
         let mut undo = Vec::new();
         for _ in 0..60 {
             let edit = random.edit(&scene);
@@ -125,11 +168,154 @@ fn every_edit_can_be_taken_back() {
         }
         count += undo.len();
         while let Some((before, back)) = undo.pop() {
+            let after = scene.clone();
+            let json = serde_json::to_string(&back).unwrap();
+            let back = serde_json::from_str::<Edit>(&json).unwrap();
+            let again = scene.apply(back, &mut ids).unwrap();
+            assert_eq!(scene, before, "{json}");
+            let back = scene.apply(again, &mut ids).unwrap();
+            assert_eq!(scene, after, "{json}");
             scene.apply(back, &mut ids).unwrap();
-            assert_eq!(scene, before);
+            assert_eq!(scene, before, "{json}");
         }
     }
-    assert!(count > 1000, "{count}");
+    assert!(count > 2000, "{count}");
+}
+
+/// Also what was wrong before the edits is still there.
+#[test]
+fn a_refused_batch_changes_nothing() {
+    let refused = json!({ "edit": "remove", "id": "not there" });
+    let scene = mistakes();
+    let ids = scene.nodes.keys().map(|id| &**id);
+    let others = ["number", "list", "new"];
+    for id in ids.chain(others) {
+        let first = match id {
+            "new" => json!({ "edit": "insert", "node": {
+                "kind": "chain", "id": "gone" } }),
+            _ => json!({ "edit": "remove", "id": id }),
+        };
+        let edits = json!({ "edit": "batch", "edits": [
+            { "edit": "stage", "subject": "title",
+              "field": "opacity", "value": 1 },
+            first,
+            { "edit": "batch", "edits": [
+                { "edit": "stage", "subject": "point",
+                  "field": "opacity" },
+                { "edit": "move", "id": "x" },
+            ] },
+            refused,
+        ] });
+        let edits = serde_json::from_value(edits).unwrap();
+        let mut now = scene.clone();
+        now.apply(edits, &mut Ids::new(1)).unwrap_err();
+        assert_eq!(now, scene, "{id}");
+    }
+}
+
+/// Taking an edit back is not refused because of what somebody else
+/// did since then, and does not undo that.
+#[test]
+fn what_others_did_since_then_stays() {
+    let start = json!({ "nodes": {
+        "one": { "kind": "chain", "order": "a" },
+        "two": { "kind": "chain", "order": "b" },
+        "fade": { "kind": "act", "subject": "title", "to": 1,
+            "field": "opacity", "in": "one", "order": "a" },
+    } });
+    let nodes = |change: Value| {
+        let mut all = start["nodes"].as_object().unwrap().clone();
+        for (id, properties) in change.as_object().unwrap() {
+            let node = all.entry(id).or_insert_with(|| json!({}));
+            match properties.as_object() {
+                None => drop(all.remove(id)),
+                Some(new) => {
+                    node.as_object_mut().unwrap().extend(new.clone());
+                }
+            }
+        }
+        json!({ "nodes": all })
+    };
+    let set = |id: &str, properties: Value| json!({ "edit": "set", "id": id, "properties": properties });
+    let insert = |id: &str, parent: &str| {
+        json!({ "edit": "insert", "in": parent, "node": {
+            "kind": "chain", "id": id } })
+    };
+    let remove = |id: &str| json!({ "edit": "remove", "id": id });
+    for (mine, theirs, then) in [
+        (
+            set("fade", json!({ "to": 2, "delay": 1 })),
+            set("fade", json!({ "motion": "bouncy" })),
+            nodes(json!({ "fade": { "motion": "bouncy" } })),
+        ),
+        // Half of a node does not come back.
+        (
+            set("fade", json!({ "to": 2 })),
+            remove("fade"),
+            nodes(json!({ "fade": null })),
+        ),
+        // It is in nothing then, and the layout says so.
+        (
+            json!({ "edit": "move", "id": "fade", "in": "two" }),
+            remove("one"),
+            nodes(json!({ "one": null })),
+        ),
+        (insert("new", "one"), remove("new"), nodes(json!({}))),
+        (insert("new", "one"), insert("in", "new"), nodes(json!({}))),
+        (
+            json!({ "edit": "batch", "edits": [
+                insert("new", "one"),
+                set("two", json!({ "delay": 1 })),
+            ] }),
+            remove("new"),
+            nodes(json!({})),
+        ),
+        (
+            remove("one"),
+            set("two", json!({ "delay": 1 })),
+            nodes(json!({ "two": { "delay": 1 } })),
+        ),
+        (
+            json!({ "edit": "stage", "subject": "title",
+                "field": "opacity", "value": 0 }),
+            json!({ "edit": "stage", "subject": "title",
+                "field": "text", "value": "Hi" }),
+            {
+                let mut then = nodes(json!({}));
+                then["stage"] = json!({ "title": { "text": "Hi" } });
+                then
+            },
+        ),
+    ] {
+        let mut scene = common::scene(start.clone());
+        let ids = &mut Ids::new(1);
+        let mut apply = |edit: &Value| {
+            let edit = serde_json::from_value(edit.clone()).unwrap();
+            scene.apply(edit, ids).unwrap()
+        };
+        let back = apply(&mine);
+        apply(&theirs);
+        scene.apply(back, ids).unwrap();
+        assert_eq!(scene, common::scene(then), "{mine}, {theirs}");
+    }
+}
+
+/// A file with a node that is missing is put right by adding it.
+#[test]
+fn a_new_node_has_what_was_in_it_before() {
+    let mut scene = mistakes();
+    let before = scene.clone();
+    let node = Branch::chain([Branch::pause(1.0)]).id("gone");
+    let edit = Edit::Insert {
+        parent: None,
+        at: None,
+        node: Box::new(node),
+    };
+    let ids = &mut Ids::new(1);
+    let back = scene.apply(edit, ids).unwrap();
+    assert_eq!(scene.children(Some(&"gone".into())).len(), 2);
+    scene.apply(back, ids).unwrap();
+    assert_eq!(scene, before);
 }
 
 /// Every single value in a scene, by where it is.
@@ -231,7 +417,8 @@ fn a_refused_edit_says_what_to_do() {
         "intro": { "kind": "chain" },
         "inner": { "kind": "chain", "in": "intro", "order": "a" },
         "fade": { "kind": "act", "subject": "title",
-            "field": "opacity", "to": 1, "in": "intro", "order": "b" }
+            "field": "opacity", "to": 1, "in": "intro", "order": "b" },
+        "five": 5
     } }));
     let before = scene.clone();
     let mut refused = |edit: Value| {
@@ -266,6 +453,26 @@ fn a_refused_edit_says_what_to_do() {
             json!({ "edit": "set", "id": "fade",
                 "properties": { "to": null } }),
             "`fade`: it has neither `to` nor `by`",
+        ),
+        (
+            json!({ "edit": "set", "id": "intro",
+                "properties": { "kind": "pause" } }),
+            "`inner` is in `intro`: only chain, all, any and flow can",
+        ),
+        (
+            json!({ "edit": "set", "id": "intro",
+                "properties": { "in": "inner" } }),
+            "`inner` is in `intro`, which cannot be in it too",
+        ),
+        (
+            json!({ "edit": "set", "id": "five",
+                "properties": { "kind": "chain" } }),
+            "`five` has to be an object, and is 5: it can only be",
+        ),
+        (
+            json!({ "edit": "insert", "node": {
+                "kind": "chain", "id": "five" } }),
+            "there is a node `five` already",
         ),
         (
             json!({ "edit": "insert", "in": "intro", "node": {

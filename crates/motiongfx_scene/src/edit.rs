@@ -1,11 +1,11 @@
 //! Changing a scene, by people and by agents, with a way back.
 
 use alloc::boxed::Box;
-use alloc::string::{String, ToString};
+use alloc::collections::{BTreeMap, BTreeSet};
+use alloc::string::String;
 use alloc::vec::Vec;
-use core::fmt;
+use core::{fmt, mem};
 
-use hashbrown::HashSet;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -76,6 +76,30 @@ pub enum Edit {
     },
     /// All of them or none.
     Batch { edits: Vec<Edit> },
+    /// Puts back what was there. It is what takes the others back, and
+    /// is never refused: what was wrong before is wrong again.
+    Restore(Restore),
+}
+
+/// Values of a scene, whether they make sense or not.
+#[derive(
+    Clone, Debug, Default, PartialEq, Serialize, Deserialize,
+)]
+#[serde(default, deny_unknown_fields)]
+pub struct Restore {
+    /// Nodes that go, with everything in them.
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub removed: BTreeSet<NodeId>,
+    /// Whole nodes. One that is `null` goes, and what is in it stays.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub nodes: BTreeMap<NodeId, Value>,
+    /// Properties of nodes that are there. `null` takes one away.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub properties: BTreeMap<NodeId, Map<String, Value>>,
+    /// Fields of subjects on the stage. `null` takes one away, or all
+    /// of a subject.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub stage: BTreeMap<SubjectName, Value>,
 }
 
 /// Why an [`Edit`] was refused.
@@ -90,97 +114,84 @@ impl fmt::Display for EditError {
 
 impl core::error::Error for EditError {}
 
+/// Sets what is in `new`, and returns what was there. Both ways `null`
+/// is nothing.
+fn replace(
+    all: &mut Map<String, Value>,
+    new: Map<String, Value>,
+) -> Map<String, Value> {
+    let new = new.into_iter().map(|(name, value)| {
+        let old = match value {
+            Value::Null => all.remove(&name),
+            value => all.insert(name.clone(), value),
+        };
+        (name, old.unwrap_or_default())
+    });
+    new.collect()
+}
+
 fn refuse<T>(why: String) -> Result<T, EditError> {
     Err(EditError(why))
 }
 
 impl Scene {
     /// Makes a change, and returns the one that takes it back. Nodes
-    /// without an id get one from `ids`.
+    /// without an id get one from `ids`. If it is refused, the scene
+    /// stays as it is.
     ///
-    /// Taking an edit back leaves what others did since then: it only
-    /// sets what the edit has set.
+    /// Taken back at once, the scene is exactly what it was, with what
+    /// was wrong in it. Taken back later, what others did since then
+    /// stays: only what the edit has set is set.
     pub fn apply(
         &mut self,
         edit: Edit,
         ids: &mut Ids,
     ) -> Result<Edit, EditError> {
-        match edit {
+        let change = match edit {
             Edit::Insert { parent, at, node } => {
-                let id = self.insert(parent, at, *node, ids)?;
-                Ok(Edit::Remove { id })
+                self.insertion(parent, at, *node, ids)?.1
             }
             Edit::Remove { id } => {
-                let branch = self.remove(&id)?;
-                Ok(Edit::Insert {
-                    parent: branch.node.parent.clone(),
-                    at: None,
-                    node: Box::new(branch),
-                })
+                if !self.is_taken(&id) {
+                    self.node(&id)?;
+                }
+                Restore {
+                    removed: [id].into(),
+                    ..Restore::default()
+                }
             }
             Edit::Move { id, parent, at } => {
-                let node = self.node(&id)?;
-                let old = [
-                    ("in", node.parent.clone().map(String::from)),
-                    ("order", Some(node.order.clone())),
-                ];
-                self.check_parent(parent.as_ref())?;
-                if let Some(parent) = &parent
-                    && self.is_within(parent, &id)
-                {
-                    return refuse(alloc::format!(
-                        "`{parent}` is in `{id}`, which cannot be in \
-                         it too"
-                    ));
-                }
+                self.node(&id)?;
+                self.check_parent(parent.as_ref(), Some(&id))?;
                 let at = at.unwrap_or(Place::End);
                 let order =
                     self.order(parent.as_ref(), &at, Some(&id))?;
-                if let Some(node) = self.nodes.get_mut(&id) {
-                    node.parent = parent;
-                    node.order = order;
+                let place = Map::from_iter([
+                    ("in".into(), parent.map(String::from).into()),
+                    ("order".into(), order.into()),
+                ]);
+                Restore {
+                    properties: [(id, place)].into(),
+                    ..Restore::default()
                 }
-                let old = old.map(|(name, value)| {
-                    let value =
-                        value.map_or(Value::Null, Value::from);
-                    (name.to_string(), value)
-                });
-                Ok(Edit::Set {
-                    id,
-                    properties: old.into_iter().collect(),
-                })
             }
             Edit::Set { id, properties } => {
-                let old = self.set(&id, properties)?;
-                Ok(Edit::Set {
-                    id,
-                    properties: old,
-                })
+                self.check_set(&id, &properties)?;
+                Restore {
+                    properties: [(id, properties)].into(),
+                    ..Restore::default()
+                }
             }
             Edit::Stage {
                 subject,
                 field,
                 value,
             } => {
-                let old = match value {
-                    Some(value) => self
-                        .stage
-                        .entry(subject.clone())
-                        .or_default()
-                        .insert(field.clone(), value),
-                    None => {
-                        let fields = self.stage.get_mut(&*subject);
-                        let old =
-                            fields.and_then(|f| f.remove(&field));
-                        self.stage.retain(|_, f| !f.is_empty());
-                        old
-                    }
-                };
-                Ok(Edit::Stage {
-                    subject,
-                    field,
-                    value: old,
-                })
+                let fields = Map::from_iter([(field, value.into())]);
+                Restore {
+                    stage: [(subject, fields.into())].into(),
+                    ..Restore::default()
+                }
             }
             Edit::Batch { edits } => {
                 let mut back = Vec::new();
@@ -189,6 +200,7 @@ impl Scene {
                         Ok(edit) => back.push(edit),
                         Err(error) => {
                             for edit in back.into_iter().rev() {
+                                // None of them is ever refused.
                                 self.apply(edit, ids).ok();
                             }
                             return Err(error);
@@ -196,9 +208,128 @@ impl Scene {
                     }
                 }
                 back.reverse();
-                Ok(Edit::Batch { edits: back })
+                return Ok(Edit::Batch { edits: back });
+            }
+            Edit::Restore(change) => change,
+        };
+        Ok(Edit::Restore(self.restore(change)))
+    }
+
+    /// Returns what was there.
+    fn restore(&mut self, change: Restore) -> Restore {
+        let mut old = Restore::default();
+        let removed = self.with_children(change.removed);
+        let removed = removed.into_iter().map(|id| (id, Value::Null));
+        for (id, value) in removed.chain(change.nodes) {
+            let is_removed = value.is_null();
+            let before = self.replace_node(&id, value);
+            if !(is_removed && before.is_null()) {
+                old.nodes.entry(id).or_insert(before);
             }
         }
+        for (id, properties) in change.properties {
+            let Some(node) = self.nodes.get_mut(&id) else {
+                continue;
+            };
+            let mut all = Map::from(mem::take(node));
+            let before = replace(&mut all, properties);
+            *node = all.into();
+            if !old.nodes.contains_key(&id) {
+                old.properties.insert(id, before);
+            }
+        }
+        for (subject, value) in change.stage {
+            let before = self.replace_subject(&subject, value);
+            old.stage.insert(subject, before);
+        }
+
+        // A node that is new goes with what others will have put in
+        // it, unless nodes that were there before are in it.
+        let new = old.nodes.iter().filter(|(_, old)| old.is_null());
+        let new = new.map(|(id, _)| id.clone());
+        let new = new.collect::<BTreeSet<_>>();
+        let is_in_new = |node: &Node| {
+            node.parent.as_ref().is_some_and(|id| new.contains(id))
+        };
+        let had_children = self
+            .nodes
+            .iter()
+            .any(|(id, node)| is_in_new(node) && !new.contains(id));
+        if !had_children {
+            old.nodes.retain(|_, old| !old.is_null());
+            old.removed = new;
+        }
+        old
+    }
+
+    /// Returns what the node was, `null` being none.
+    fn replace_node(&mut self, id: &NodeId, value: Value) -> Value {
+        let no_object = self.replace_rest("nodes", id, Value::Null);
+        let old = self.nodes.remove(id);
+        match value {
+            Value::Object(node) => {
+                self.nodes.insert(id.clone(), node.into());
+            }
+            value => drop(self.replace_rest("nodes", id, value)),
+        }
+        old.map_or(no_object, |node| Map::from(node).into())
+    }
+
+    /// Replaces the fields that are in `value`, or everything if it is
+    /// no object. Returns what was there.
+    fn replace_subject(
+        &mut self,
+        subject: &SubjectName,
+        value: Value,
+    ) -> Value {
+        let no_object =
+            self.replace_rest("stage", subject, Value::Null);
+        let fields = self.stage.remove(subject).unwrap_or_default();
+        let mut fields = Map::from_iter(fields);
+        match value {
+            Value::Object(new) => {
+                let old = replace(&mut fields, new);
+                if !fields.is_empty() {
+                    let fields = fields.into_iter().collect();
+                    self.stage.insert(subject.clone(), fields);
+                }
+                match no_object {
+                    Value::Null => old.into(),
+                    no_object => no_object,
+                }
+            }
+            value => {
+                self.replace_rest("stage", subject, value);
+                match fields.is_empty() {
+                    true => no_object,
+                    false => fields.into(),
+                }
+            }
+        }
+    }
+
+    /// Replaces what is no object in a part of the scene.
+    fn replace_rest(
+        &mut self,
+        part: &str,
+        name: &str,
+        value: Value,
+    ) -> Value {
+        let new = Map::from_iter([(name.into(), value)]);
+        let mut rest = match self.rest.remove(part) {
+            Some(Value::Object(rest)) => rest,
+            // All of the part is something else.
+            Some(other) if new.values().all(Value::is_null) => {
+                self.rest.insert(part.into(), other);
+                return Value::Null;
+            }
+            _ => Map::new(),
+        };
+        let mut old = replace(&mut rest, new);
+        if !rest.is_empty() {
+            self.rest.insert(part.into(), rest.into());
+        }
+        old.remove(name).unwrap_or_default()
     }
 
     /// Adds a node with everything in it, by default at the end of
@@ -210,19 +341,38 @@ impl Scene {
         branch: Branch,
         ids: &mut Ids,
     ) -> Result<NodeId, EditError> {
-        self.check_parent(parent.as_ref())?;
-        let mut branch = branch;
+        let (id, change) = self.insertion(parent, at, branch, ids)?;
+        self.restore(change);
+        Ok(id)
+    }
+
+    /// Takes away a node with everything in it.
+    pub fn remove(&mut self, id: &NodeId) -> Result<(), EditError> {
+        let edit = Edit::Remove { id: id.clone() };
+        self.apply(edit, &mut Ids::new(0)).map(drop)
+    }
+
+    /// The id of a new node, and what adds it with everything in it.
+    fn insertion(
+        &self,
+        parent: Option<NodeId>,
+        at: Option<Place>,
+        mut branch: Branch,
+        ids: &mut Ids,
+    ) -> Result<(NodeId, Restore), EditError> {
+        self.check_parent(parent.as_ref(), None)?;
         if at.is_some() || branch.node.order.is_empty() {
             let at = at.unwrap_or(Place::End);
             branch.node.order =
                 self.order(parent.as_ref(), &at, None)?;
         }
-        let mut nodes = Vec::new();
-        let mut taken = HashSet::new();
-        let id = self
-            .unfold(parent, branch, ids, 0, &mut taken, &mut nodes)?;
-        self.nodes.extend(nodes);
-        Ok(id)
+        let mut nodes = BTreeMap::new();
+        let id = self.unfold(parent, branch, ids, 0, &mut nodes)?;
+        let change = Restore {
+            nodes,
+            ..Restore::default()
+        };
+        Ok((id, change))
     }
 
     /// The nodes of a branch, once all of it is known to be right.
@@ -232,25 +382,24 @@ impl Scene {
         branch: Branch,
         ids: &mut Ids,
         depth: usize,
-        taken: &mut HashSet<NodeId>,
-        nodes: &mut Vec<(NodeId, Node)>,
+        nodes: &mut BTreeMap<NodeId, Value>,
     ) -> Result<NodeId, EditError> {
         let Branch {
             id,
             mut node,
             children,
         } = branch;
-        let is_taken = |id: &NodeId| self.nodes.contains_key(id);
+        let is_taken =
+            |id: &NodeId| self.is_taken(id) || nodes.contains_key(id);
         let id = match id {
-            Some(id) if is_taken(&id) || taken.contains(&id) => {
+            Some(id) if is_taken(&id) => {
                 return refuse(alloc::format!(
                     "there is a node `{id}` already"
                 ));
             }
             Some(id) => id,
-            None => ids.make(is_taken, taken),
+            None => ids.make(is_taken),
         };
-        taken.insert(id.clone());
         node.parent = parent;
         if let Some(problem) = node.problems().first() {
             return refuse(alloc::format!("`{id}`: {problem}"));
@@ -265,7 +414,7 @@ impl Scene {
         if depth > DEEPEST {
             return refuse("it is too deep".into());
         }
-        nodes.push((id.clone(), node));
+        nodes.insert(id.clone(), Map::from(node).into());
         let mut last = None::<String>;
         for mut child in children {
             let order = &mut child.node.order;
@@ -278,90 +427,94 @@ impl Scene {
                 child,
                 ids,
                 depth + 1,
-                taken,
                 nodes,
             )?;
         }
         Ok(id)
     }
 
-    /// Takes away a node with everything in it, and returns that.
-    pub fn remove(
-        &mut self,
+    /// Refuses properties that make a node wrong in a way it was not
+    /// before.
+    fn check_set(
+        &self,
         id: &NodeId,
-    ) -> Result<Branch, EditError> {
-        self.node(id)?;
-        let Some(branch) = self.branch(id) else {
-            return refuse(alloc::format!("there is no node `{id}`"));
-        };
-        let mut branches = Vec::from([&branch]);
-        while let Some(branch) = branches.pop() {
-            if let Some(id) = &branch.id {
-                self.nodes.remove(id);
-            }
-            branches.extend(&branch.children);
+        properties: &Map<String, Value>,
+    ) -> Result<(), EditError> {
+        let old = self.node(id)?;
+        let mut all = Map::from(old.clone());
+        replace(&mut all, properties.clone());
+        let new = Node::from(all);
+        let before = old.problems();
+        let mut problems = new.problems().into_iter();
+        if let Some(problem) = problems.find(|p| !before.contains(p))
+        {
+            return refuse(alloc::format!("`{id}`: {problem}"));
         }
-        Ok(branch)
+        let is_group = |node: &Node| {
+            node.kind.is_some_and(|kind| kind.is_group())
+        };
+        if is_group(old)
+            && !is_group(&new)
+            && let [child, ..] = self.children(Some(id))[..]
+        {
+            return refuse(alloc::format!(
+                "`{child}` is in `{id}`: only chain, all, any and \
+                 flow can have something in them"
+            ));
+        }
+        if new.parent != old.parent {
+            self.check_parent(new.parent.as_ref(), Some(id))?;
+        }
+        Ok(())
     }
 
-    fn set(
-        &mut self,
-        id: &NodeId,
-        properties: Map<String, Value>,
-    ) -> Result<Map<String, Value>, EditError> {
-        let mut map = Map::from(self.node(id)?.clone());
-        let mut old = Map::new();
-        for (name, value) in properties {
-            let before = match value {
-                Value::Null => map.remove(&name),
-                value => map.insert(name.clone(), value),
-            };
-            old.insert(name, before.unwrap_or(Value::Null));
-        }
-        let node = Node::from(map);
-        // What was wrong before is not the fault of this edit.
-        let before = self.node(id)?.problems();
-        let mut problems = node.problems().into_iter();
-        if let Some(new) = problems.find(|p| !before.contains(p)) {
-            return refuse(alloc::format!("`{id}`: {new}"));
-        }
-        if let Some(parent) = &node.parent
-            && old.contains_key("in")
-        {
-            self.check_parent(Some(parent))?;
-            if self.is_within(parent, id) {
-                return refuse(alloc::format!(
-                    "`{parent}` is in `{id}`, which cannot be in it \
-                     too"
-                ));
-            }
-        }
-        self.nodes.insert(id.clone(), node);
-        Ok(old)
+    fn is_taken(&self, id: &NodeId) -> bool {
+        self.nodes.contains_key(id) || self.no_object(id).is_some()
+    }
+
+    /// What is in the place of a node and is no object.
+    fn no_object(&self, id: &NodeId) -> Option<&Value> {
+        self.rest.get("nodes")?.get(&**id)
     }
 
     fn node(&self, id: &NodeId) -> Result<&Node, EditError> {
         self.nodes.get(id).ok_or_else(|| {
+            if let Some(value) = self.no_object(id) {
+                return EditError(alloc::format!(
+                    "`{id}` has to be an object, and is {value}: it \
+                     can only be removed"
+                ));
+            }
             let ids = self.nodes.keys().map(|id| &**id);
             let hint = crate::node::closest(id, ids);
             EditError(alloc::format!("there is no node `{id}`{hint}"))
         })
     }
 
+    /// Refuses a `parent` that nothing can be in, or `id` cannot.
     fn check_parent(
         &self,
         parent: Option<&NodeId>,
+        id: Option<&NodeId>,
     ) -> Result<(), EditError> {
         let Some(parent) = parent else {
             return Ok(());
         };
-        match self.node(parent)?.kind {
-            Some(kind) if kind.is_group() => Ok(()),
-            _ => refuse(alloc::format!(
+        let kind = self.node(parent)?.kind;
+        if !kind.is_some_and(|kind| kind.is_group()) {
+            return refuse(alloc::format!(
                 "nothing can be in `{parent}`: only in chain, all, \
                  any and flow"
-            )),
+            ));
         }
+        if let Some(id) = id
+            && self.is_within(parent, id)
+        {
+            return refuse(alloc::format!(
+                "`{parent}` is in `{id}`, which cannot be in it too"
+            ));
+        }
+        Ok(())
     }
 
     /// The order of a node that comes to be at `at`, next to all its

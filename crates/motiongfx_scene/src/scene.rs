@@ -1,6 +1,6 @@
 //! The document: what is on stage, and what happens.
 
-use alloc::collections::BTreeMap;
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::borrow::Borrow;
@@ -254,11 +254,31 @@ impl Scene {
             .any(|id| id == other)
     }
 
+    /// `ids` and what is in them.
+    pub(crate) fn with_children(
+        &self,
+        ids: BTreeSet<NodeId>,
+    ) -> BTreeSet<NodeId> {
+        if ids.is_empty() {
+            return ids;
+        }
+        let tree = self.tree();
+        let mut open = ids.iter().collect::<Vec<_>>();
+        let mut all = ids.clone();
+        while let Some(id) = open.pop() {
+            for (id, _) in tree.children(Some(id)) {
+                if all.insert((*id).clone()) {
+                    open.push(id);
+                }
+            }
+        }
+        all
+    }
+
     /// A node with everything in it.
     pub fn branch(&self, id: &NodeId) -> Option<Branch> {
-        self.nodes
-            .get(id)
-            .map(|node| self.tree().branch(id, node, 0))
+        let node = self.nodes.get(id)?;
+        Some(self.tree().branch((id, node), id, 0))
     }
 }
 
@@ -284,17 +304,19 @@ impl<'a> Tree<'a> {
 
     fn branch(
         &self,
-        id: &'a NodeId,
-        node: &Node,
+        (id, node): Named<'a>,
+        root: &NodeId,
         depth: usize,
     ) -> Branch {
+        // In a loop, the root is in itself.
         let children = self.children(Some(id)).iter();
+        let children = children.filter(|(id, _)| *id != root);
         Branch {
             id: Some(id.clone()),
             node: node.clone(),
             children: children
                 .filter(|_| depth < DEEPEST)
-                .map(|(id, node)| self.branch(id, node, depth + 1))
+                .map(|child| self.branch(*child, root, depth + 1))
                 .collect(),
         }
     }

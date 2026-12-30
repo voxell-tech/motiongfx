@@ -25,7 +25,7 @@ pub const FORMAT: &str = include_str!("../FORMAT.md");
 
 pub mod prelude {
     pub use crate::branch::Branch;
-    pub use crate::edit::{Edit, EditError, Place};
+    pub use crate::edit::{Edit, EditError, Place, Restore};
     pub use crate::layout::{Layout, Placed, Problem};
     pub use crate::motions::Motions;
     pub use crate::names::{Ids, NodeId, SubjectName};

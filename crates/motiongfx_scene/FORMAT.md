@@ -123,4 +123,9 @@ A node that is inserted can have `children`, and needs neither `in` nor
 takes a property away.
 
 An edit that makes no sense is refused, and the answer says why. The
-nodes stay as they are then.
+scene stays as it is then.
+
+What takes an edit back is an edit too, a `restore`. It has the values
+that were there and is never refused, not even if they were wrong or if
+others have changed the scene since then. What somebody else has set
+stays. Nobody needs to write one by hand.
