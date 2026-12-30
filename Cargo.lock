@@ -4705,6 +4705,7 @@ dependencies = [
 name = "motiongfx"
 version = "0.5.0"
 dependencies = [
+ "allocation-counter",
  "benchmark",
  "field_path",
  "hashbrown 0.17.1",

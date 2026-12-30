@@ -86,6 +86,10 @@ have the time that memory takes, but only a large difference counts.
 It fails if anything became worse. On Linux the counters need
 `kernel.perf_event_paranoid` at 2 or less.
 
+What has to stay exactly so, such as that a frame allocates nothing,
+is in [`cost.rs`](crates/motiongfx/tests/cost.rs) with the other
+tests.
+
 ## Inspirations and Similar Projects
 
 - [Motion Canvas](https://motioncanvas.io/)
