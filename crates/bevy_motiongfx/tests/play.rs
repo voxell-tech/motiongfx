@@ -196,3 +196,24 @@ fn any_speed_is_no_trouble() {
         assert_eq!(x(&app, cube), expected, "{speed}");
     }
 }
+
+#[cfg(feature = "scene")]
+#[test]
+fn a_name_goes_to_the_next_that_has_it() {
+    use bevy_motiongfx::scene::SceneSubjects;
+
+    let mut app = app(ms(250));
+    let world = app.world_mut();
+    let mut spawn = || world.spawn(SceneSubject::new("cube")).id();
+    let [first, second, third] = [spawn(), spawn(), spawn()];
+    let entity = |world: &World| {
+        world.resource::<SceneSubjects>().entity("cube")
+    };
+    assert_eq!(entity(world), Some(first));
+    world.despawn(second);
+    assert_eq!(entity(world), Some(first));
+    world.entity_mut(first).insert(SceneSubject::new("ball"));
+    assert_eq!(entity(world), Some(third));
+    world.entity_mut(third).remove::<SceneSubject>();
+    assert_eq!(entity(world), None);
+}

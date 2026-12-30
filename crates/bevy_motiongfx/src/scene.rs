@@ -52,11 +52,12 @@ impl SceneSubject {
 
 /// The entity of every [`SceneSubject`].
 #[derive(Resource, Default)]
-pub struct SceneSubjects(HashMap<SubjectName, Entity>);
+pub struct SceneSubjects(HashMap<SubjectName, Vec<Entity>>);
 
 impl SceneSubjects {
+    /// Of several that have the same name, the one that had it first.
     pub fn entity(&self, name: &str) -> Option<Entity> {
-        self.0.get(name).copied()
+        self.0.get(name)?.first().copied()
     }
 }
 
@@ -66,16 +67,14 @@ fn on_add_subject(
     mut entities: ResMut<SceneSubjects>,
 ) {
     if let Ok(SceneSubject(name)) = subjects.get(add.entity) {
-        let other = entities.0.get(name).copied();
-        match other.filter(|other| *other != add.entity) {
-            Some(other) => error!(
-                "`{name}` is {other}, and cannot be {} too",
+        let named = entities.0.entry(name.clone()).or_default();
+        if let Some(first) = named.first() {
+            error!(
+                "`{name}` is {first}, and cannot be {} too",
                 add.entity
-            ),
-            None => {
-                entities.0.insert(name.clone(), add.entity);
-            }
+            );
         }
+        named.push(add.entity);
     }
 }
 
@@ -85,9 +84,12 @@ fn on_remove_subject(
     mut entities: ResMut<SceneSubjects>,
 ) {
     if let Ok(SceneSubject(name)) = subjects.get(remove.entity)
-        && entities.0.get(name) == Some(&remove.entity)
+        && let Some(named) = entities.0.get_mut(name)
     {
-        entities.0.remove(name);
+        named.retain(|entity| *entity != remove.entity);
+        if named.is_empty() {
+            entities.0.remove(name);
+        }
     }
 }
 
