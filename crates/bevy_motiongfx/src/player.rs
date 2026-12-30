@@ -83,6 +83,8 @@ pub struct BevyPlayhead(pub Playhead);
 pub struct Player {
     pub is_playing: bool,
     /// 1 is as fast as the timeline says; below 0 it plays backward.
+    /// Infinity is at the end of the section at once, and what is no
+    /// number is 0.
     pub speed: f64,
     pub clock: Clock,
 }
@@ -169,7 +171,15 @@ fn advance<T: Playable>(
         if !player.is_playing {
             continue;
         }
-        let by = player.clock.tick(&time).mul_f64(player.speed.abs());
+        let by = player.clock.tick(&time).as_secs_f64()
+            * player.speed.abs();
+        // Any speed there is can be too fast for a time.
+        let by = Duration::try_from_secs_f64(by).unwrap_or({
+            match by > 0.0 {
+                true => Duration::MAX,
+                false => Duration::ZERO,
+            }
+        });
         if by.is_zero() {
             continue;
         }

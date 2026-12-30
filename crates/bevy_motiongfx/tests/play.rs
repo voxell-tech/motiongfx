@@ -177,3 +177,22 @@ fn a_scene_plays_on_when_its_file_changes() {
                     mean `Transform.scale`?";
     assert_eq!(problems.collect::<Vec<_>>(), [expected]);
 }
+
+#[test]
+fn any_speed_is_no_trouble() {
+    for (speed, expected) in [
+        (f64::NAN, 0.0),
+        (f64::INFINITY, 4.0),
+        (f64::MAX, 4.0),
+        (f64::MIN_POSITIVE, 0.0),
+        (f64::NEG_INFINITY, 0.0),
+    ] {
+        let mut app = app(ms(250));
+        let cube = app.world_mut().spawn(Transform::default()).id();
+        let player = Player::default().with_speed(speed);
+        let timeline = BevyTimeline::new(slide(cube, 4.0));
+        app.world_mut().spawn((timeline, player));
+        updates(&mut app, 2);
+        assert_eq!(x(&app, cube), expected, "{speed}");
+    }
+}
