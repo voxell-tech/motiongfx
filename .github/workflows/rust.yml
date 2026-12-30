@@ -37,6 +37,23 @@ jobs:
       - run: sudo apt-get update; sudo apt-get install --no-install-recommends libasound2-dev libudev-dev
       - run: cargo check --workspace --no-default-features --features libm
 
+  check-no-std:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: thumbv7em-none-eabihf
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: ci
+          save-if: false
+      - run: >
+          cargo check --target thumbv7em-none-eabihf --no-default-features
+          -p motiongfx -p motiongfx_scene -p peniko_motiongfx
+          --features motiongfx/serde,motiongfx/deterministic
+          --features motiongfx_scene/schemars,peniko_motiongfx/libm
+
   clippy:
     runs-on: ubuntu-latest
     steps:

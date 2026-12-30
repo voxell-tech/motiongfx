@@ -18,7 +18,12 @@ schemars = { workspace = true, optional = true }
 
 [features]
 default = ["std"]
-std = ["serde/std", "serde_json/std", "motiongfx/std"]
+std = [
+    "serde/std",
+    "serde_json/std",
+    "motiongfx/std",
+    "schemars?/std",
+]
 # The same results on every platform, bit by bit: for a game's
 # simulation, or anything that is played back somewhere else.
 deterministic = ["motiongfx/deterministic"]
