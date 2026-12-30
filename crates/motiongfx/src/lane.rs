@@ -19,18 +19,14 @@ use crate::transition::Transition;
 /// What a clip does to a field of `S`, whatever the field's type.
 pub(crate) trait Body<S>: ThreadSafe {
     /// Takes its first value from `source`, and works out its last.
-    fn bake(&mut self, source: &S, speed: Option<Speed<'_, S>>);
+    fn bake(&mut self, source: &S);
+    /// Lets it start at a speed: where the field was a little before.
+    fn lead_from(&mut self, before: &S);
+    /// And where it would be a little after. `ahead` is how far the
+    /// clip's lead is from the first, with the second at 1.
+    fn lead_to(&mut self, after: &S, ahead: f32);
     /// Writes the value it has at `at` into `source`.
     fn write(&self, clip: &Clip, at: Duration, source: &mut S);
-}
-
-/// How fast a field moves when a clip takes over from another: the
-/// field a little before and a little after.
-pub(crate) struct Speed<'a, S> {
-    pub before: &'a S,
-    pub after: &'a S,
-    /// How far the clip's lead is from `before`, with `after` at 1.
-    pub ahead: f32,
 }
 
 pub(crate) struct TypedBody<S, T, F> {
@@ -61,19 +57,27 @@ where
     T: Clone + ThreadSafe,
     F: Action<T>,
 {
-    fn bake(&mut self, source: &S, speed: Option<Speed<'_, S>>) {
+    fn bake(&mut self, source: &S) {
         let first = self.lens.get_ref(source).clone();
         self.transition = Some(Transition {
             to: (self.action)(&first),
-            lead: speed.map(|speed| {
-                (self.interp)(
-                    self.lens.get_ref(speed.before),
-                    self.lens.get_ref(speed.after),
-                    speed.ahead,
-                )
-            }),
             from: first,
+            lead: None,
         });
+    }
+
+    fn lead_from(&mut self, before: &S) {
+        if let Some(transition) = &mut self.transition {
+            transition.lead = Some(self.lens.get_ref(before).clone());
+        }
+    }
+
+    fn lead_to(&mut self, after: &S, ahead: f32) {
+        let transition = self.transition.as_mut();
+        if let Some(lead) = transition.and_then(|t| t.lead.as_mut()) {
+            let after = self.lens.get_ref(after);
+            *lead = (self.interp)(lead, after, ahead);
+        }
     }
 
     fn write(&self, clip: &Clip, at: Duration, source: &mut S) {

@@ -12,7 +12,7 @@ use hashbrown::HashMap;
 
 use crate::ThreadSafe;
 use crate::clip::{Clip, ClipId};
-use crate::lane::{Changed, Key, Lane, Placed, Speed, is_aliasing};
+use crate::lane::{Changed, Key, Lane, Placed, is_aliasing};
 use crate::playhead::{Moment, Scratch, Seen};
 use crate::subject::SubjectId;
 use crate::transition::Sides;
@@ -179,6 +179,15 @@ impl<I: SubjectId, S: Clone + ThreadSafe> SourceStore<I, S> {
     }
 }
 
+/// Kept from one subject to the next while baking.
+#[derive(Default)]
+struct Todo {
+    /// The clips to bake: the lane and the place on it.
+    clips: Vec<(Key, usize, usize)>,
+    /// What a clip takes over from, likewise.
+    earlier: Vec<(Key, usize, usize)>,
+}
+
 impl<I, S: Clone + ThreadSafe> Subject<I, S> {
     fn lane<T: Clone + ThreadSafe>(
         &mut self,
@@ -234,14 +243,14 @@ impl<I, S: Clone + ThreadSafe> Subject<I, S> {
 
     /// Works out the values of every clip that a change can have an
     /// effect on: those that start after it, on the fields it touches.
-    fn bake(&mut self, revision: u64) {
+    fn bake(&mut self, revision: u64, todo: &mut Todo) {
         let Some(baseline) = &self.baseline else {
             return;
         };
         while let Some((lane, from)) = self.next_to_dirty() {
             self.lanes[lane].mark_dirty(from);
         }
-        let mut todo = Vec::new();
+        todo.clips.clear();
         for (nr, lane) in self.lanes.iter().enumerate() {
             let Some(from) = lane.dirty_from else {
                 continue;
@@ -250,44 +259,52 @@ impl<I, S: Clone + ThreadSafe> Subject<I, S> {
                 .clips
                 .partition_point(|placed| placed.clip.start < from);
             let clips = lane.clips.iter().enumerate().skip(first);
-            todo.extend(clips.map(|(at, clip)| (clip.key(), nr, at)));
+            todo.clips
+                .extend(clips.map(|(at, clip)| (clip.key(), nr, at)));
         }
-        todo.sort_unstable();
-        let mut source = baseline.clone();
-        for (key, nr, at) in todo {
-            let earlier = self.earlier(key, nr);
-            let show = |time, source: &mut S| {
-                for placed in &earlier {
-                    placed.body.write(&placed.clip, time, source);
+        todo.clips.sort_unstable();
+        // Only what takes over from something needs a source of its
+        // own, to see what that makes of it.
+        let mut source = None;
+        for &(key, nr, at) in &todo.clips {
+            self.earlier(key, nr, &mut todo.earlier);
+            if todo.earlier.is_empty() {
+                self.lanes[nr].clips[at].body.bake(baseline);
+                continue;
+            }
+            let source =
+                source.get_or_insert_with(|| baseline.clone());
+            let show = |lanes: &[Lane<S>], time, source: &mut S| {
+                for &(_, nr, at) in &todo.earlier {
+                    let Placed { clip, body, .. } =
+                        &lanes[nr].clips[at];
+                    body.write(clip, time, source);
                 }
             };
             let start = key.0;
-            show(start, &mut source);
-            let runs = |placed: &&Placed<S>| {
-                placed.clip.start < start && start < placed.clip.end()
+            show(&self.lanes, start, source);
+            let runs = |clip: &Clip| {
+                clip.start < start && start < clip.end()
             };
-            let since = earlier
+            let since = todo
+                .earlier
                 .iter()
-                .copied()
+                .map(|&(_, nr, at)| self.lanes[nr].clips[at].clip)
                 .filter(runs)
-                .map(|placed| placed.clip.start)
+                .map(|clip| clip.start)
                 .min();
-            let clip = &self.lanes[nr].clips[at].clip;
+            let Placed { clip, body, .. } =
+                &mut self.lanes[nr].clips[at];
+            body.bake(source);
             let sides =
                 since.and_then(|since| Sides::of(clip, since));
-            let sides = sides.map(|sides| {
-                let mut sources = (source.clone(), source.clone());
-                show(sides.before, &mut sources.0);
-                show(sides.after, &mut sources.1);
-                (sources, sides.ahead)
-            });
-            let speed =
-                sides.as_ref().map(|(sources, ahead)| Speed {
-                    before: &sources.0,
-                    after: &sources.1,
-                    ahead: *ahead,
-                });
-            self.lanes[nr].clips[at].body.bake(&source, speed);
+            if let Some(sides) = sides {
+                show(&self.lanes, sides.before, source);
+                self.lanes[nr].clips[at].body.lead_from(source);
+                show(&self.lanes, sides.after, source);
+                let body = &mut self.lanes[nr].clips[at].body;
+                body.lead_to(source, sides.ahead);
+            }
         }
         for lane in &mut self.lanes {
             if let Some(from) = lane.dirty_from.take() {
@@ -316,19 +333,23 @@ impl<I, S: Clone + ThreadSafe> Subject<I, S> {
 
     /// What has a part of the field of `lane` just before the clip
     /// with `key` starts on it, in the order they started.
-    fn earlier(&self, key: Key, lane: usize) -> Vec<&Placed<S>> {
+    fn earlier(
+        &self,
+        key: Key,
+        lane: usize,
+        earlier: &mut Vec<(Key, usize, usize)>,
+    ) {
+        earlier.clear();
         let aliases = self.lanes[lane].aliases.iter().copied();
-        let mut earlier = aliases
-            .chain([lane])
-            .filter_map(|nr| {
-                let clips = &self.lanes[nr].clips;
-                let before = clips
-                    .partition_point(|placed| placed.key() < key);
-                clips[..before].last()
-            })
-            .collect::<Vec<_>>();
-        earlier.sort_unstable_by_key(|placed| placed.key());
-        earlier
+        for nr in aliases.chain([lane]) {
+            let clips = &self.lanes[nr].clips;
+            let count =
+                clips.partition_point(|placed| placed.key() < key);
+            if let Some(before) = clips[..count].last() {
+                earlier.push((before.key(), nr, count - 1));
+            }
+        }
+        earlier.sort_unstable();
     }
 
     /// The lanes to write at `to`, in the order in which they take
@@ -556,6 +577,7 @@ where
     }
 
     fn bake(&mut self, revision: u64) {
+        let mut todo = Todo::default();
         for at in self.dirty.drain(..) {
             let Some(subject) = &mut self.subjects[at] else {
                 continue;
@@ -566,7 +588,7 @@ where
             }
             // Without a baseline it is dirty again once it has one.
             if subject.baseline.is_some() {
-                subject.bake(revision);
+                subject.bake(revision, &mut todo);
                 self.spans[at] = subject.span(revision);
             } else {
                 self.spans[at].ends = subject.span(revision).ends;
