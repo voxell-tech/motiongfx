@@ -190,10 +190,16 @@ impl Scene {
                         report(None, what);
                     }
                 }
-                _ if PARTS.contains(&&**name) => {
-                    let is_replaced = match is_nodes {
-                        true => !self.nodes.is_empty(),
-                        false => !self.stage.is_empty(),
+                // Of a scene in it, it has a path.
+                _ if name
+                    .rsplit('/')
+                    .next()
+                    .is_some_and(|name| PARTS.contains(&name)) =>
+                {
+                    let is_replaced = match &**name {
+                        "nodes" => !self.nodes.is_empty(),
+                        "stage" => !self.stage.is_empty(),
+                        _ => false,
                     };
                     if !is_replaced {
                         let what = alloc::format!(
@@ -275,7 +281,8 @@ impl Scene {
         all
     }
 
-    /// A node with everything in it.
+    /// A node with everything in it, to be put in anywhere: none of
+    /// them has a [`Node::parent`].
     pub fn branch(&self, id: &NodeId) -> Option<Branch> {
         let node = self.nodes.get(id)?;
         Some(self.tree().branch((id, node), id, 0))
@@ -313,7 +320,10 @@ impl<'a> Tree<'a> {
         let children = children.filter(|(id, _)| *id != root);
         Branch {
             id: Some(id.clone()),
-            node: node.clone(),
+            node: Node {
+                parent: None,
+                ..node.clone()
+            },
             children: children
                 .filter(|_| depth < DEEPEST)
                 .map(|child| self.branch(*child, root, depth + 1))

@@ -323,7 +323,6 @@ fn what_others_did_since_then_stays() {
             nodes(json!({ "one": null })),
         ),
         (insert("new", "one"), remove("new"), nodes(json!({}))),
-        (insert("new", "one"), insert("in", "new"), nodes(json!({}))),
         (
             json!({ "edit": "batch", "edits": [
                 insert("new", "one"),
@@ -360,6 +359,91 @@ fn what_others_did_since_then_stays() {
         scene.apply(back, ids).unwrap();
         assert_eq!(scene, common::scene(then), "{mine}, {theirs}");
     }
+}
+
+/// Whoever takes a group back that they have put in does not take what
+/// others have put into it.
+#[test]
+fn what_others_put_into_a_node_stays_when_it_goes() {
+    let mut scene = common::scene(json!({ "nodes": {
+        "intro": { "kind": "chain" },
+        "a": { "kind": "pause", "in": "intro", "order": "a" },
+        "b": { "kind": "pause", "in": "intro", "order": "b" },
+        "c": { "kind": "pause" },
+    } }));
+    let ids = &mut Ids::new(1);
+    let mut apply = |scene: &mut Scene, edit: Value| {
+        let edit = serde_json::from_value(edit).unwrap();
+        scene.apply(edit, ids).unwrap()
+    };
+    let group = json!({ "edit": "insert", "in": "intro",
+        "at": { "before": "b" }, "node": { "kind": "chain",
+            "id": "group", "children": [
+                { "kind": "all", "id": "first" },
+                { "kind": "pause", "id": "mine" },
+                { "kind": "all", "id": "last" },
+            ] } });
+    let back = apply(&mut scene, group);
+    let new = |id: &str, parent: &str| {
+        json!({ "edit": "insert", "in": parent, "node": {
+            "kind": "chain", "id": id } })
+    };
+    for edit in [
+        json!({ "edit": "move", "id": "c", "in": "last" }),
+        new("theirs", "group"),
+        new("deep", "theirs"),
+        new("start", "first"),
+    ] {
+        apply(&mut scene, edit);
+    }
+    let before = scene.clone();
+    let again = scene.apply(back, ids).unwrap();
+    let children = |scene: &Scene, id: &str| {
+        let children = scene.children(Some(&id.into())).into_iter();
+        children.map(ToString::to_string).collect::<Vec<_>>()
+    };
+    assert_eq!(
+        children(&scene, "intro"),
+        ["a", "start", "c", "theirs", "b"]
+    );
+    assert_eq!(children(&scene, "theirs"), ["deep"]);
+    assert_eq!(scene.nodes.len(), 7);
+    let back = scene.apply(again, ids).unwrap();
+    assert_eq!(scene, before);
+    scene.apply(back, ids).unwrap();
+    assert_eq!(children(&scene, "intro").len(), 5);
+}
+
+/// As it is written in a file.
+#[test]
+fn a_new_node_can_say_itself_what_it_is_in() {
+    let mut scene = common::scene(json!({ "nodes": {
+        "intro": { "kind": "chain" },
+        "outro": { "kind": "chain" },
+    } }));
+    let mut insert = |parent: Value, node: Value| {
+        let edit = json!({ "edit": "insert", "in": parent,
+            "node": node });
+        let edit = serde_json::from_value(edit).unwrap();
+        let back = scene.apply(edit, &mut Ids::new(1));
+        let children = scene.children(Some(&"intro".into()));
+        let count = children.len();
+        match back {
+            Ok(back) => scene.apply(back, &mut Ids::new(1)),
+            Err(error) => return Err(error.0),
+        }
+        .unwrap();
+        Ok(count)
+    };
+    let node = json!({ "kind": "pause", "id": "new", "in": "intro" });
+    assert_eq!(insert(Value::Null, node.clone()), Ok(1));
+    assert_eq!(insert(json!("intro"), node.clone()), Ok(1));
+    assert_eq!(
+        insert(json!("outro"), node.clone()),
+        Err("it is put in `outro`, and its `in` is `intro`".into())
+    );
+    let children = |id: &str| json!({ "kind": "chain", "id": id, "children": [node] });
+    assert!(insert(Value::Null, children("other")).is_err());
 }
 
 /// A file with a node that is missing is put right by adding it.

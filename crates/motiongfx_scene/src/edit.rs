@@ -90,10 +90,11 @@ type Properties = BTreeMap<NodeId, Map<String, Value>>;
 )]
 #[serde(default, deny_unknown_fields)]
 pub struct Restore {
-    /// Nodes that go, with everything in them.
+    /// Nodes that go. What else is in them then is where they were.
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
     pub removed: BTreeSet<NodeId>,
-    /// Whole nodes. One that is `null` goes, and what is in it stays.
+    /// Whole nodes. One that is `null` goes, and what is in it stays
+    /// in it, as in a file where it is missing.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub nodes: BTreeMap<NodeId, Value>,
     /// Properties of nodes that are there. `null` takes one away.
@@ -133,6 +134,29 @@ fn replace(
     new.collect()
 }
 
+/// The properties that say where a node is.
+fn place_in(
+    parent: Option<NodeId>,
+    order: String,
+) -> Map<String, Value> {
+    Map::from_iter([
+        ("in".into(), parent.map(String::from).into()),
+        ("order".into(), order.into()),
+    ])
+}
+
+impl Restore {
+    /// Whether it says what a node is in.
+    fn places(&self, id: &NodeId) -> bool {
+        self.removed.contains(id)
+            || self.nodes.contains_key(id)
+            || self
+                .properties
+                .get(id)
+                .is_some_and(|all| all.contains_key("in"))
+    }
+}
+
 fn refuse<T>(why: String) -> Result<T, EditError> {
     Err(EditError(why))
 }
@@ -144,7 +168,9 @@ impl Scene {
     ///
     /// Taken back at once, the scene is exactly what it was, with what
     /// was wrong in it. Taken back later, what others did since then
-    /// stays: only what the edit has set is set.
+    /// stays: only what the edit has set is set, and only the nodes it
+    /// has added go. What others have put into those is then where
+    /// they were.
     pub fn apply(
         &mut self,
         edit: Edit,
@@ -159,7 +185,7 @@ impl Scene {
                     self.node(&id)?;
                 }
                 Restore {
-                    removed: [id].into(),
+                    removed: self.with_children([id].into()),
                     ..Restore::default()
                 }
             }
@@ -169,11 +195,7 @@ impl Scene {
                 let at = at.unwrap_or(Place::End);
                 let (order, mut properties) =
                     self.order(parent.as_ref(), &at, Some(&id))?;
-                let place = Map::from_iter([
-                    ("in".into(), parent.map(String::from).into()),
-                    ("order".into(), order.into()),
-                ]);
-                properties.insert(id, place);
+                properties.insert(id, place_in(parent, order));
                 Restore {
                     properties,
                     ..Restore::default()
@@ -222,8 +244,9 @@ impl Scene {
     /// Returns what was there.
     fn restore(&mut self, change: Restore) -> Restore {
         let mut old = Restore::default();
-        let removed = self.with_children(change.removed);
-        let removed = removed.into_iter().map(|id| (id, Value::Null));
+        self.move_out(&change, &mut old.properties);
+        let removed = change.removed.into_iter();
+        let removed = removed.map(|id| (id, Value::Null));
         for (id, value) in removed.chain(change.nodes) {
             let is_removed = value.is_null();
             let before = self.replace_node(&id, value);
@@ -232,38 +255,106 @@ impl Scene {
             }
         }
         for (id, properties) in change.properties {
-            let Some(node) = self.nodes.get_mut(&id) else {
-                continue;
+            let mut known = Properties::new();
+            let old = match old.nodes.contains_key(&id) {
+                true => &mut known,
+                false => &mut old.properties,
             };
-            let mut all = Map::from(mem::take(node));
-            let before = replace(&mut all, properties);
-            *node = all.into();
-            if !old.nodes.contains_key(&id) {
-                old.properties.insert(id, before);
-            }
+            self.set(&id, properties, old);
         }
         for (subject, value) in change.stage {
             let before = self.replace_subject(&subject, value);
             old.stage.insert(subject, before);
         }
 
-        // A node that is new goes with what others will have put in
-        // it, unless nodes that were there before are in it.
+        // What others will have put into a node that is new is moved
+        // out of it, but not what was in it while it was missing.
         let new = old.nodes.iter().filter(|(_, old)| old.is_null());
         let new = new.map(|(id, _)| id.clone());
-        let new = new.collect::<BTreeSet<_>>();
-        let is_in_new = |node: &Node| {
-            node.parent.as_ref().is_some_and(|id| new.contains(id))
-        };
-        let had_children = self
-            .nodes
-            .iter()
-            .any(|(id, node)| is_in_new(node) && !new.contains(id));
-        if !had_children {
-            old.nodes.retain(|_, old| !old.is_null());
-            old.removed = new;
+        let mut new = new.collect::<BTreeSet<_>>();
+        if !new.is_empty() {
+            for (id, node) in &self.nodes {
+                if let Some(parent) = &node.parent
+                    && !old.places(id)
+                {
+                    new.remove(parent);
+                }
+            }
         }
+        old.nodes.retain(|id, _| !new.contains(id));
+        old.removed = new;
         old
+    }
+
+    /// The nodes that stay and are in one that goes, in order, each
+    /// with the outermost one that goes and that it is in.
+    fn left_in(&self, change: &Restore) -> Vec<(NodeId, NodeId)> {
+        let removed = &change.removed;
+        let stays =
+            |id: &NodeId| !removed.contains(id) && !change.places(id);
+        let is_inside = |node: &Node| {
+            node.parent
+                .as_ref()
+                .is_some_and(|id| removed.contains(id))
+        };
+        let mut nodes = self.nodes.iter();
+        if !nodes.any(|(id, node)| stays(id) && is_inside(node)) {
+            return Vec::new();
+        }
+        let tree = self.tree();
+        let mut left = Vec::new();
+        for top in removed {
+            if self.nodes.get(top).is_none_or(is_inside) {
+                continue;
+            }
+            let mut open = Vec::from([top]);
+            while let Some(id) = open.pop() {
+                if removed.contains(id) {
+                    let children = tree.children(Some(id)).iter();
+                    open.extend(children.rev().map(|(id, _)| *id));
+                } else if stays(id) {
+                    left.push((id.clone(), top.clone()));
+                }
+            }
+        }
+        left
+    }
+
+    /// Moves what stays out of the nodes that go, to where they are.
+    fn move_out(&mut self, change: &Restore, old: &mut Properties) {
+        for (id, top) in self.left_in(change) {
+            let parent = self.nodes[&top].parent.clone();
+            let at = Place::Before(top);
+            let Ok((order, mut properties)) =
+                self.order(parent.as_ref(), &at, Some(&id))
+            else {
+                continue;
+            };
+            properties.insert(id, place_in(parent, order));
+            for (id, properties) in properties {
+                self.set(&id, properties, old);
+            }
+        }
+    }
+
+    /// Sets properties of a node, if it is there. What they were goes
+    /// into `old`, where that is not known yet.
+    fn set(
+        &mut self,
+        id: &NodeId,
+        properties: Map<String, Value>,
+        old: &mut Properties,
+    ) {
+        let Some(node) = self.nodes.get_mut(id) else {
+            return;
+        };
+        let mut all = Map::from(mem::take(node));
+        let before = replace(&mut all, properties);
+        *node = all.into();
+        let old = old.entry(id.clone()).or_default();
+        for (name, value) in before {
+            old.entry(name).or_insert(value);
+        }
     }
 
     /// Returns what the node was, `null` being none.
@@ -364,6 +455,16 @@ impl Scene {
         mut branch: Branch,
         ids: &mut Ids,
     ) -> Result<(NodeId, Restore), EditError> {
+        // It can say so itself, as in a file.
+        let own = branch.node.parent.take();
+        if let (Some(parent), Some(own)) = (&parent, &own)
+            && parent != own
+        {
+            return refuse(alloc::format!(
+                "it is put in `{parent}`, and its `in` is `{own}`"
+            ));
+        }
+        let parent = parent.or(own);
         self.check_parent(parent.as_ref(), None)?;
         let mut properties = Properties::new();
         if at.is_some() || branch.node.order.is_empty() {
@@ -406,6 +507,14 @@ impl Scene {
             Some(id) => id,
             None => ids.make(is_taken),
         };
+        if let Some(other) = &node.parent
+            && Some(other) != parent.as_ref()
+        {
+            return refuse(alloc::format!(
+                "`{id}` is one of the `children` of another node, and \
+                 its `in` is `{other}`"
+            ));
+        }
         node.parent = parent;
         if let Some(problem) = node.problems().first() {
             return refuse(alloc::format!("`{id}`: {problem}"));

@@ -42,7 +42,7 @@ seconds. `null` is the same as leaving something out.
 
 | `kind` | |
 |---|---|
-| `chain` | One after another. |
+| `chain` | One after another, done when the last of them is. |
 | `all` | Together, done when all of them are. |
 | `any` | Together, done when the first of them is. The others go on. |
 | `flow` | Each starts `every` seconds after the one before it. |
@@ -95,7 +95,8 @@ happens then is up to the app, such as a sound.
 
 A `scene` plays another one, whose name is in `scene`. With a `subject`
 the subjects of that scene are parts of it: a scene in which a `leaf`
-turns opens the `left-door` and the `right-door`.
+turns opens the `left-door` and the `right-door`. In the app its subjects
+are then called `left-door/leaf` and `right-door/leaf`.
 
 ```json
 { "kind": "scene", "scene": "opens", "subject": "left-door" }
@@ -122,7 +123,8 @@ An edit is one of
 ```
 
 A node that is inserted can have `children`, and needs neither `in` nor
-`order`. One without an `id` is given one. `at` is `"start"`, `"end"`
+`order`. If it has an `in`, that has to be where the edit puts it, or the
+edit has none. One without an `id` is given one. `at` is `"start"`, `"end"`
 (which it is without), `{ "before": id }` or `{ "after": id }`. `null`
 takes a property away.
 
@@ -131,5 +133,7 @@ scene stays as it is then.
 
 What takes an edit back is an edit too, a `restore`. It has the values
 that were there and is never refused, not even if they were wrong or if
-others have changed the scene since then. What somebody else has set
-stays. Nobody needs to write one by hand.
+others have changed the scene since then. It sets back only the
+properties that the edit has set: others that somebody else has set stay.
+A node that was inserted goes again, and what others have put into it by
+then is where that node was. Nobody needs to write one by hand.
