@@ -201,6 +201,18 @@ fn any_speed_is_no_trouble() {
         app.world_mut().spawn((timeline, player));
         updates(&mut app, 2);
         assert_eq!(x(&app, cube), expected, "{speed}");
+
+        // It has no end that a playhead could come to.
+        let turn = act(cube, path!(Transform.scale.x), to(4.0))
+            .with_repeat(Repeat::forever().alternating())
+            .play(s(1));
+        let player = Player::default().with_speed(speed);
+        let timeline = BevyTimeline::new(turn);
+        app.world_mut().spawn((timeline, player));
+        updates(&mut app, 2);
+        let scale =
+            app.world().get::<Transform>(cube).unwrap().scale.x;
+        assert!((1.0..=4.0).contains(&scale), "{speed}: {scale}");
     }
 }
 
@@ -223,6 +235,39 @@ fn a_name_goes_to_the_next_that_has_it() {
     assert_eq!(entity(world), Some(third));
     world.entity_mut(third).remove::<SceneSubject>();
     assert_eq!(entity(world), None);
+}
+
+/// The scene has come to rest, and moves nothing by itself.
+#[cfg(feature = "scene")]
+#[test]
+fn a_new_entity_with_a_name_is_where_the_scene_rests() {
+    let mut app = app(ms(250));
+    let named = || (Transform::default(), SceneSubject::new("cube"));
+    let first = app.world_mut().spawn(named()).id();
+    let scene = serde_json::json!({ "nodes": { "slide": {
+        "kind": "act", "subject": "cube",
+        "field": "Transform.translation.x", "to": 4,
+        "motion": { "secs": 1, "ease": "linear" }
+    } } });
+    let scene = MotionScene(serde_json::from_value(scene).unwrap());
+    let mut scenes = app.world_mut().resource_mut::<Assets<_>>();
+    let scene = scenes.add(scene);
+    app.world_mut().spawn(BevyScene::new(scene));
+    updates(&mut app, 8);
+    assert_eq!(x(&app, first), 4.0);
+
+    let second = app.world_mut().spawn(named()).id();
+    updates(&mut app, 2);
+    assert_eq!(x(&app, second), 0.0, "the first one has the name");
+    app.world_mut().despawn(first);
+    updates(&mut app, 2);
+    assert_eq!(x(&app, second), 4.0);
+
+    app.world_mut().despawn(second);
+    updates(&mut app, 2);
+    let third = app.world_mut().spawn(named()).id();
+    updates(&mut app, 2);
+    assert_eq!(x(&app, third), 4.0);
 }
 
 /// The events of an app, with the time and the node.

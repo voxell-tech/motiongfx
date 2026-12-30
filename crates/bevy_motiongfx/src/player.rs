@@ -164,6 +164,9 @@ impl Clock {
 
 /// A [`Player`] has come to rest at the end of a section, or, playing
 /// backward, at its start.
+///
+/// The last section has no end while something in the timeline repeats
+/// forever.
 #[derive(EntityEvent, Debug, Clone, Copy)]
 pub struct SectionEnded {
     pub entity: Entity,

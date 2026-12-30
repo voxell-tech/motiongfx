@@ -71,6 +71,7 @@ fn on_add_subject(
     add: On<Insert<SceneSubject>>,
     subjects: Query<&SceneSubject>,
     mut entities: ResMut<SceneSubjects>,
+    players: Query<(&BevyScene, &mut BevyPlayhead)>,
 ) {
     if let Ok(SceneSubject(name)) = subjects.get(add.entity) {
         let named = entities.0.entry(name.clone()).or_default();
@@ -79,6 +80,8 @@ fn on_add_subject(
                 "`{name}` is {first}, and cannot be {} too",
                 add.entity
             );
+        } else {
+            forget_subject(name, players);
         }
         named.push(add.entity);
     }
@@ -88,14 +91,31 @@ fn on_remove_subject(
     remove: On<Discard<SceneSubject>>,
     subjects: Query<&SceneSubject>,
     mut entities: ResMut<SceneSubjects>,
+    players: Query<(&BevyScene, &mut BevyPlayhead)>,
 ) {
     if let Ok(SceneSubject(name)) = subjects.get(remove.entity)
         && let Some(named) = entities.0.get_mut(name)
     {
+        let first = named.first().copied();
         named.retain(|entity| *entity != remove.entity);
         if named.is_empty() {
             entities.0.remove(name);
+        } else if first == Some(remove.entity) {
+            forget_subject(name, players);
         }
+    }
+}
+
+/// Another entity has this name now, and has to be moved to where the
+/// scenes are, also to where one is at rest.
+fn forget_subject(
+    name: &SubjectName,
+    mut players: Query<(&BevyScene, &mut BevyPlayhead)>,
+) {
+    for (scene, mut playhead) in &mut players {
+        playhead
+            .bypass_change_detection()
+            .forget_subject(scene.timeline.timeline(), name);
     }
 }
 
