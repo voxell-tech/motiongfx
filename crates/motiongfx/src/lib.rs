@@ -5,6 +5,7 @@
 extern crate alloc;
 
 pub mod act;
+mod blocks;
 pub mod clip;
 pub mod fragment;
 mod lane;

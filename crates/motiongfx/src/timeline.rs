@@ -4,15 +4,17 @@ use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::any::{Any, TypeId};
+use core::sync::atomic::{AtomicUsize, Ordering};
 use core::time::Duration;
 
 use field_path::field::UntypedField;
 use hashbrown::HashMap;
 
 use crate::ThreadSafe;
+use crate::blocks::Blocks;
 use crate::clip::{Clip, ClipId, Motion};
 use crate::fragment::Fragment;
-use crate::playhead::{Moment, Playhead, Seen};
+use crate::playhead::{Memory, Moment, Playhead, Seen};
 use crate::store::{Info, Location, SourceStore, Store};
 use crate::subject::SubjectId;
 use crate::world::SubjectSource;
@@ -74,6 +76,8 @@ pub struct Timeline<W> {
     /// By time.
     markers: Vec<Marker>,
     next_id: u64,
+    /// Another one for every timeline.
+    nr: usize,
     revision: u64,
     is_dirty: bool,
     /// Whether the world had no source yet for one of its subjects.
@@ -101,11 +105,13 @@ impl<W: 'static> From<Fragment<W>> for Timeline<W> {
 /// Changes.
 impl<W: 'static> Timeline<W> {
     pub fn new() -> Self {
+        static COUNT: AtomicUsize = AtomicUsize::new(0);
         Self {
             stores: Vec::new(),
             locations: HashMap::default(),
             markers: Vec::new(),
             next_id: 0,
+            nr: COUNT.fetch_add(1, Ordering::Relaxed),
             revision: 0,
             is_dirty: false,
             is_missing_sources: false,
@@ -177,9 +183,8 @@ impl<W: 'static> Timeline<W> {
             return false;
         };
         self.changed();
-        self.stores[location.store as usize]
-            .1
-            .edit(location, id, &mut edit);
+        let store = &mut self.stores[location.store as usize].1;
+        store.edit(location, id, &mut edit);
         true
     }
 
@@ -326,7 +331,8 @@ impl<W: 'static> Timeline<W> {
             self.stores.len() - 1
         });
         let store: &mut dyn Any = &mut *self.stores[nr].1;
-        (nr, store.downcast_mut().expect("the store of its types"))
+        let store = store.downcast_mut();
+        (nr, store.expect("the store of its types"))
     }
 }
 
@@ -377,16 +383,20 @@ impl<W: 'static> Timeline<W> {
     pub fn sample(&self, playhead: &mut Playhead, world: &mut W) {
         let at = playhead.moment();
         let seen = playhead.seen;
+        let seen = seen.filter(|seen| seen.timeline == self.nr);
         if seen.is_some_and(|seen| {
             seen.at == at && seen.revision == self.revision
         }) {
             return;
         }
-        for (_, store) in &self.stores {
-            store.sample(seen, at, world, &mut playhead.scratch);
+        let Memory { still, writes } = &mut playhead.memory;
+        still.resize_with(self.stores.len(), Blocks::default);
+        for ((_, store), still) in self.stores.iter().zip(still) {
+            store.sample(seen, at, world, still, writes);
         }
         playhead.seen = Some(Seen {
             at,
+            timeline: self.nr,
             revision: self.revision,
         });
     }

@@ -206,12 +206,7 @@ where
             typed,
             subject,
             lane,
-            Placed {
-                id,
-                order,
-                clip,
-                body: Box::new(self.body),
-            },
+            Placed::new(id, order, clip, Box::new(self.body)),
         );
         Location {
             store: store as u32,

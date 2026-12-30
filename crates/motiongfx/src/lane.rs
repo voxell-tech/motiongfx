@@ -12,7 +12,7 @@ use motiongfx_interp::interpolation::InterpFn;
 use crate::ThreadSafe;
 use crate::act::Action;
 use crate::clip::{Clip, ClipId};
-use crate::playhead::Moment;
+use crate::playhead::{Moment, Seen, Still};
 use crate::transition::Transition;
 
 /// What a clip does to a field of `S`, whatever the field's type.
@@ -112,14 +112,60 @@ pub(crate) struct Placed<S> {
     /// Of two clips that start together, the one with the higher
     /// order takes over from the other.
     pub order: u64,
-    pub clip: Clip,
+    clip: Clip,
+    /// [`Clip::end`], which every frame asks for.
+    end: Duration,
     pub body: Box<dyn Body<S>>,
 }
 
-impl<S> Placed<S> {
+impl<S: 'static> Placed<S> {
+    pub fn new(
+        id: ClipId,
+        order: u64,
+        clip: Clip,
+        body: Box<dyn Body<S>>,
+    ) -> Self {
+        Self {
+            id,
+            order,
+            clip,
+            end: clip.end(),
+            body,
+        }
+    }
+
+    pub fn clip(&self) -> &Clip {
+        &self.clip
+    }
+
+    pub fn set_clip(&mut self, clip: Clip) {
+        self.clip = clip;
+        self.end = clip.end();
+    }
+
+    pub fn start(&self) -> Duration {
+        self.clip.start
+    }
+
+    pub fn end(&self) -> Duration {
+        self.end
+    }
+
     pub fn key(&self) -> Key {
         (self.clip.start, self.order, self.id)
     }
+
+    /// Writes the value it has at `at` into `source`.
+    pub fn write(&self, at: Duration, source: &mut S) {
+        self.body.write(&self.clip, at, source);
+    }
+}
+
+/// A lane to write, with the clip that has it, if one has started.
+#[derive(Clone, Copy)]
+pub(crate) struct Write {
+    pub lane: usize,
+    pub clip: Option<usize>,
 }
 
 /// The last change to what a lane's values are.
@@ -144,7 +190,7 @@ pub(crate) struct Lane<S> {
     pub changed: Changed,
 }
 
-impl<S> Lane<S> {
+impl<S: 'static> Lane<S> {
     pub fn mark_dirty(&mut self, from: Duration) {
         self.dirty_from = Some(match self.dirty_from {
             Some(earlier) => earlier.min(from),
@@ -152,17 +198,75 @@ impl<S> Lane<S> {
         });
     }
 
-    /// The clip that has the field at `at`: the last one to start.
+    /// The number of the clip that has the field at `at`: the last one
+    /// to start.
+    pub fn nr_at(&self, at: Moment) -> Option<usize> {
+        let started = self
+            .clips
+            .partition_point(|placed| at.has_started(placed.start()));
+        started.checked_sub(1)
+    }
+
     pub fn at(&self, at: Moment) -> Option<&Placed<S>> {
-        let started = self.clips.partition_point(|placed| {
-            placed.clip.start < at.time
-                || (placed.clip.start == at.time && !at.is_before)
+        self.nr_at(at).map(|nr| &self.clips[nr])
+    }
+
+    /// When the clip after this one starts, the first one for `None`.
+    fn next_start(&self, nr: Option<usize>) -> Option<Duration> {
+        let next = nr.map_or(0, |nr| nr + 1);
+        self.clips.get(next).map(Placed::start)
+    }
+
+    /// From when until when its value is what it is at `at`. `nr` is
+    /// the clip that has it then.
+    pub fn still(&self, nr: Option<usize>, at: Moment) -> Still {
+        let until = self.next_start(nr).map(Moment::after);
+        let Some(nr) = nr else {
+            let start = Moment::before(Duration::ZERO);
+            return Still::new(start, until);
+        };
+        let (start, end) =
+            (self.clips[nr].start(), self.clips[nr].end());
+        if at.time < end {
+            return Still::NEVER;
+        }
+        let done = Moment::after(start).max(Moment::before(end));
+        Still::new(done, until)
+    }
+
+    /// Whether its value at `to` can be another than what was written
+    /// last. `nr` is the clip that has it at `to`.
+    pub fn has_moved(
+        &self,
+        nr: Option<usize>,
+        seen: Seen,
+        to: Moment,
+    ) -> bool {
+        let changed = self.changed;
+        let last = seen.at.time.max(to.time);
+        if changed.revision > seen.revision
+            && (seen.revision < changed.previous
+                || changed.from <= last)
+        {
+            return true;
+        }
+        let was_started = nr.is_none_or(|nr| {
+            seen.at.has_started(self.clips[nr].start())
         });
-        self.clips[..started].last()
+        let was_over = self
+            .next_start(nr)
+            .is_some_and(|at| seen.at.has_started(at));
+        if !was_started || was_over {
+            return true;
+        }
+        nr.is_some_and(|nr| {
+            seen.at.time != to.time
+                && seen.at.time.min(to.time) < self.clips[nr].end()
+        })
     }
 
     pub fn insert(&mut self, placed: Placed<S>) {
-        self.mark_dirty(placed.clip.start);
+        self.mark_dirty(placed.start());
         let at = self
             .clips
             .partition_point(|other| other.key() < placed.key());
@@ -177,7 +281,7 @@ impl<S> Lane<S> {
         let at =
             self.clips.iter().position(|placed| placed.id == id)?;
         let placed = self.clips.remove(at);
-        self.mark_dirty(placed.clip.start);
+        self.mark_dirty(placed.start());
         Some(placed)
     }
 }

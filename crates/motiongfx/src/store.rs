@@ -11,11 +11,12 @@ use field_path::lens::Lens;
 use hashbrown::HashMap;
 
 use crate::ThreadSafe;
+use crate::blocks::{Blocks, Merge};
 use crate::clip::{Clip, ClipId};
 use crate::lane::{
-    Changed, CopyField, Key, Lane, Placed, is_aliasing,
+    Changed, CopyField, Key, Lane, Placed, Write, is_aliasing,
 };
-use crate::playhead::{Moment, Scratch, Seen};
+use crate::playhead::{Moment, Seen, Still};
 use crate::subject::SubjectId;
 use crate::transition::Sides;
 use crate::world::SubjectSource;
@@ -34,36 +35,60 @@ struct Subject<I, S> {
     /// field is before its first clip starts.
     baseline: Option<S>,
     lanes: Vec<Lane<S>>,
+    /// Whether two of its lanes have a part of the same field.
+    is_overlapping: bool,
 }
 
-/// When a subject moves, to pass over it in every other frame. Kept
-/// apart from the subjects, so passing over many is quick.
-#[derive(Clone, Copy)]
-struct Span {
-    /// The last revision that changed it.
-    revision: u64,
-    /// When its first clip starts.
-    starts: Duration,
-    /// When it comes to rest for good.
+/// What is asked of all subjects together, kept up to date by baking.
+#[derive(Clone, Copy, PartialEq)]
+struct Times {
+    /// When the last clip ends.
     rests: Duration,
-    /// Like `rests`, with what repeats forever counted once.
+    /// The same, with what repeats forever counted once.
     ends: Duration,
+    /// When there is something to forget, at the earliest.
+    forgets: Duration,
 }
 
-impl Span {
-    const EMPTY: Self = Self {
-        revision: 0,
-        starts: Duration::MAX,
+impl Merge for Times {
+    const NOTHING: Self = Self {
         rests: Duration::ZERO,
         ends: Duration::ZERO,
+        forgets: Duration::MAX,
     };
 
-    /// Whether the subject is at `to` what it was when it was last
-    /// written.
-    fn is_still(&self, seen: Seen, to: Moment) -> bool {
-        self.revision <= seen.revision
-            && (seen.at.max(to) < Moment::after(self.starts)
-                || seen.at.min(to) >= Moment::after(self.rests))
+    fn merge(self, other: Self) -> Self {
+        Self {
+            rests: self.rests.max(other.rests),
+            ends: self.ends.max(other.ends),
+            forgets: self.forgets.min(other.forgets),
+        }
+    }
+
+    fn has_effect(self, all: Self) -> bool {
+        self.rests == all.rests
+            || self.ends == all.ends
+            || self.forgets == all.forgets
+    }
+}
+
+/// Which subjects have changed, for playheads that have seen what was
+/// before.
+#[derive(Default)]
+struct Changes {
+    /// Everything after this revision is in `all`.
+    complete_since: u64,
+    /// The revision and the subject, in order.
+    all: Vec<(u64, usize)>,
+}
+
+impl Changes {
+    /// Those after `revision`; `None` if that is not known anymore.
+    fn since(&self, revision: u64) -> Option<&[(u64, usize)]> {
+        (self.complete_since <= revision).then(|| {
+            let first = self.all.partition_point(|c| c.0 <= revision);
+            &self.all[first..]
+        })
     }
 }
 
@@ -79,8 +104,9 @@ pub(crate) struct SourceStore<I, S> {
     /// another one takes it.
     subjects: Vec<Option<Subject<I, S>>>,
     fields: Vec<FieldOf<S>>,
-    /// One for each subject, up to date once baked.
-    spans: Vec<Span>,
+    /// Of each subject.
+    times: Blocks<Times>,
+    changes: Changes,
     /// The subjects to bake.
     dirty: Vec<usize>,
     /// The subjects without a baseline.
@@ -95,7 +121,8 @@ impl<I, S> Default for SourceStore<I, S> {
             indices: HashMap::default(),
             subjects: Vec::new(),
             fields: Vec::new(),
-            spans: Vec::new(),
+            times: Blocks::default(),
+            changes: Changes::default(),
             dirty: Vec::new(),
             new: Vec::new(),
             free: Vec::new(),
@@ -122,19 +149,20 @@ impl<I: SubjectId, S: Clone + ThreadSafe> SourceStore<I, S> {
             *self.indices.entry(id.clone()).or_insert_with(|| {
                 let at = self.free.pop().unwrap_or_else(|| {
                     self.subjects.push(None);
-                    self.spans.push(Span::EMPTY);
+                    self.times.push(Times::NOTHING);
                     self.subjects.len() - 1
                 });
                 self.subjects[at] = Some(Subject {
                     id,
                     baseline: None,
                     lanes: Vec::new(),
+                    is_overlapping: false,
                 });
                 self.new.push(at);
                 at
             });
-        let subject =
-            self.subjects[at].as_mut().expect("an indexed subject");
+        let subject = self.subjects[at].as_mut();
+        let subject = subject.expect("an indexed subject");
         (at, subject.lane(nr, &self.fields))
     }
 
@@ -165,8 +193,8 @@ impl<I: SubjectId, S: Clone + ThreadSafe> SourceStore<I, S> {
     }
 
     pub fn source_at(&self, id: &I, at: Moment) -> Option<S> {
-        let subject =
-            self.subjects[*self.indices.get(id)?].as_ref()?;
+        let nr = *self.indices.get(id)?;
+        let subject = self.subjects[nr].as_ref()?;
         let baseline = subject.baseline.as_ref()?;
         let mut source = baseline.clone();
         let mut started = subject
@@ -176,16 +204,16 @@ impl<I: SubjectId, S: Clone + ThreadSafe> SourceStore<I, S> {
             .collect::<Vec<_>>();
         started.sort_unstable_by_key(|placed| placed.key());
         for placed in started {
-            placed.body.write(&placed.clip, at.time, &mut source);
+            placed.write(at.time, &mut source);
         }
         Some(source)
     }
 
     pub fn remove_subject(&mut self, id: &I) -> Vec<ClipId> {
-        let subject = self.indices.remove(id).and_then(|at| {
-            self.spans[at] = Span::EMPTY;
-            self.free.push(at);
-            self.subjects[at].take()
+        let subject = self.indices.remove(id).and_then(|nr| {
+            self.free.push(nr);
+            self.times.set(nr, Times::NOTHING);
+            self.subjects[nr].take()
         });
         subject
             .into_iter()
@@ -193,6 +221,61 @@ impl<I: SubjectId, S: Clone + ThreadSafe> SourceStore<I, S> {
             .flat_map(|lane| lane.clips)
             .map(|placed| placed.id)
             .collect()
+    }
+
+    /// Writes what has moved of a subject since `seen`. Returns from
+    /// when until when it is what it is then.
+    fn show<W: SubjectSource<I, S>>(
+        &self,
+        subject: usize,
+        seen: Option<Seen>,
+        to: Moment,
+        world: &mut W,
+        writes: &mut Vec<Write>,
+    ) -> Still {
+        // One that is still missing has changed once it is there.
+        let Some(subject) = &self.subjects[subject] else {
+            return Still::NOTHING;
+        };
+        let Some(baseline) = &subject.baseline else {
+            return Still::NOTHING;
+        };
+        writes.clear();
+        let is_another_time =
+            seen.is_none_or(|seen| seen.at.time != to.time);
+        let mut still = Still::NOTHING;
+        for (nr, lane) in subject.lanes.iter().enumerate() {
+            let clip = lane.nr_at(to);
+            let now = lane.still(clip, to);
+            still = still.merge(now);
+            if (now == Still::NEVER && is_another_time)
+                || seen
+                    .is_none_or(|seen| lane.has_moved(clip, seen, to))
+            {
+                writes.push(Write { lane: nr, clip });
+            }
+        }
+        if writes.is_empty() {
+            return still;
+        }
+        if subject.is_overlapping {
+            subject.add_aliases(to, writes);
+        }
+        world.apply_source(subject.id.clone(), |source| {
+            for &Write { lane, clip } in &*writes {
+                let lane = &subject.lanes[lane];
+                match clip {
+                    Some(clip) => {
+                        lane.clips[clip].write(to.time, source);
+                    }
+                    None => {
+                        let field = &self.fields[lane.field];
+                        field.lens.copy(baseline, source);
+                    }
+                }
+            }
+        });
+        still
     }
 }
 
@@ -217,6 +300,7 @@ impl<I, S: Clone + ThreadSafe> Subject<I, S> {
                 if is_aliasing(path(lane.field), path(field)) {
                     lane.aliases.push(nr);
                     aliases.push(other);
+                    self.is_overlapping = true;
                 }
             }
             if self.lanes.is_empty() {
@@ -234,25 +318,30 @@ impl<I, S: Clone + ThreadSafe> Subject<I, S> {
         })
     }
 
-    fn span(&self, revision: u64) -> Span {
-        let clips = || self.lanes.iter().map(|lane| &lane.clips);
-        let first = clips().filter_map(|clips| clips.first());
-        let last = || clips().filter_map(|clips| clips.last());
-        Span {
-            revision,
-            starts: first
-                .map(|placed| placed.clip.start)
-                .min()
-                .unwrap_or(Duration::MAX),
-            rests: last()
-                .map(|placed| placed.clip.end())
-                .max()
-                .unwrap_or_default(),
-            ends: last()
-                .map(|placed| placed.clip.end_of_one_round())
-                .max()
-                .unwrap_or_default(),
+    /// When its first clip does.
+    fn starts(&self) -> Duration {
+        let first = self.lanes.iter().filter_map(|l| l.clips.first());
+        first.map(Placed::start).min().unwrap_or(Duration::MAX)
+    }
+
+    fn times(&self) -> Times {
+        let mut times = Times::NOTHING;
+        for lane in &self.lanes {
+            let ([first, ..], [.., last]) =
+                (&lane.clips[..], &lane.clips[..])
+            else {
+                continue;
+            };
+            let next = lane.clips.get(1).map(Placed::start);
+            times = times.merge(Times {
+                rests: last.end(),
+                ends: last.clip().end_of_one_round(),
+                forgets: first
+                    .end()
+                    .min(next.unwrap_or(Duration::MAX)),
+            });
         }
+        times
     }
 
     /// Works out the values of every clip that a change can have an
@@ -261,7 +350,9 @@ impl<I, S: Clone + ThreadSafe> Subject<I, S> {
         let Some(baseline) = &self.baseline else {
             return;
         };
-        while let Some((lane, from)) = self.next_to_dirty() {
+        while self.is_overlapping
+            && let Some((lane, from)) = self.next_to_dirty()
+        {
             self.lanes[lane].mark_dirty(from);
         }
         todo.clips.clear();
@@ -271,17 +362,19 @@ impl<I, S: Clone + ThreadSafe> Subject<I, S> {
             };
             let first = lane
                 .clips
-                .partition_point(|placed| placed.clip.start < from);
+                .partition_point(|placed| placed.start() < from);
             let clips = lane.clips.iter().enumerate().skip(first);
             todo.clips
                 .extend(clips.map(|(at, clip)| (clip.key(), nr, at)));
         }
-        todo.clips.sort_unstable();
+        if self.is_overlapping {
+            todo.clips.sort_unstable();
+        }
         // Only what takes over from something needs a source of its
         // own, to see what that makes of it.
         let mut source = None;
         for &(key, nr, at) in &todo.clips {
-            self.earlier(key, nr, &mut todo.earlier);
+            self.earlier(key, nr, at, &mut todo.earlier);
             if todo.earlier.is_empty() {
                 self.lanes[nr].clips[at].body.bake(baseline);
                 continue;
@@ -290,26 +383,20 @@ impl<I, S: Clone + ThreadSafe> Subject<I, S> {
                 source.get_or_insert_with(|| baseline.clone());
             let show = |lanes: &[Lane<S>], time, source: &mut S| {
                 for &(_, nr, at) in &todo.earlier {
-                    let Placed { clip, body, .. } =
-                        &lanes[nr].clips[at];
-                    body.write(clip, time, source);
+                    lanes[nr].clips[at].write(time, source);
                 }
             };
             let start = key.0;
             show(&self.lanes, start, source);
-            let runs = |clip: &Clip| {
-                clip.start < start && start < clip.end()
-            };
             let since = todo
                 .earlier
                 .iter()
-                .map(|&(_, nr, at)| self.lanes[nr].clips[at].clip)
-                .filter(runs)
-                .map(|clip| clip.start)
+                .map(|&(_, nr, at)| &self.lanes[nr].clips[at])
+                .filter(|p| p.start() < start && start < p.end())
+                .map(Placed::start)
                 .min();
-            let Placed { clip, body, .. } =
-                &mut self.lanes[nr].clips[at];
-            body.bake(source);
+            self.lanes[nr].clips[at].body.bake(source);
+            let clip = self.lanes[nr].clips[at].clip();
             let sides =
                 since.and_then(|since| Sides::of(clip, since));
             if let Some(sides) = sides {
@@ -336,7 +423,7 @@ impl<I, S: Clone + ThreadSafe> Subject<I, S> {
     fn next_to_dirty(&self) -> Option<(usize, Duration)> {
         self.lanes.iter().find_map(|lane| {
             let from = lane.dirty_from?;
-            lane.aliases.iter().copied().find_map(|other| {
+            lane.aliases.iter().find_map(|&other| {
                 self.lanes[other]
                     .dirty_from
                     .is_none_or(|dirty| dirty > from)
@@ -345,17 +432,25 @@ impl<I, S: Clone + ThreadSafe> Subject<I, S> {
         })
     }
 
-    /// What has a part of the field of `lane` just before the clip
-    /// with `key` starts on it, in the order they started.
+    /// What has a part of the field of `lane` just before its clip
+    /// `at` with `key` starts on it, in the order they started.
     fn earlier(
         &self,
         key: Key,
         lane: usize,
+        at: usize,
         earlier: &mut Vec<(Key, usize, usize)>,
     ) {
         earlier.clear();
-        let aliases = self.lanes[lane].aliases.iter().copied();
-        for nr in aliases.chain([lane]) {
+        let own = &self.lanes[lane];
+        if let Some(at) = at.checked_sub(1) {
+            let before = &own.clips[at];
+            earlier.push((before.key(), lane, at));
+        }
+        if own.aliases.is_empty() {
+            return;
+        }
+        for &nr in &own.aliases {
             let clips = &self.lanes[nr].clips;
             let count =
                 clips.partition_point(|placed| placed.key() < key);
@@ -366,37 +461,26 @@ impl<I, S: Clone + ThreadSafe> Subject<I, S> {
         earlier.sort_unstable();
     }
 
-    /// The lanes to write at `to`, in the order in which they take
-    /// over from each other, each with the clip that has it.
-    fn writes(
-        &self,
-        seen: Option<Seen>,
-        to: Moment,
-        scratch: &mut Scratch,
-    ) {
-        let Scratch { is_moved, writes } = scratch;
-        writes.clear();
-        is_moved.clear();
-        is_moved.extend(self.lanes.iter().map(|lane| match seen {
-            Some(seen) => has_moved(lane, seen, to),
-            None => true,
-        }));
-        if !is_moved.contains(&true) {
-            return;
-        }
-        // What is written over a part of another field puts that part
-        // out of place, until the field is written again.
-        spread(&self.lanes, is_moved);
-        for (nr, lane) in self.lanes.iter().enumerate() {
-            if is_moved[nr] {
-                writes.push((
-                    lane.at(to).map(|placed| placed.key()),
-                    nr,
-                ));
+    /// Adds the lanes that share a part of their field with one in
+    /// `writes`: what is written over a part of another field puts
+    /// that part out of place, until the field is written again. In
+    /// the order in which they take over from each other.
+    fn add_aliases(&self, to: Moment, writes: &mut Vec<Write>) {
+        let mut next = 0;
+        while let Some(&Write { lane, .. }) = writes.get(next) {
+            for &nr in &self.lanes[lane].aliases {
+                if writes.iter().all(|write| write.lane != nr) {
+                    let clip = self.lanes[nr].nr_at(to);
+                    writes.push(Write { lane: nr, clip });
+                }
             }
+            next += 1;
         }
         // Those that have not started come first.
-        writes.sort_unstable();
+        writes.sort_unstable_by_key(|&Write { lane, clip }| {
+            let clips = &self.lanes[lane].clips;
+            (clip.map(|clip| clips[clip].key()), lane)
+        });
     }
 
     fn forget_before(
@@ -415,10 +499,12 @@ impl<I, S: Clone + ThreadSafe> Subject<I, S> {
             .iter()
             .map(|lane| {
                 let placed = lane.at(now);
-                placed.is_some_and(|placed| placed.clip.end() > at)
+                placed.is_some_and(|placed| placed.end() > at)
             })
             .collect::<Vec<_>>();
-        spread(&self.lanes, &mut stays);
+        if self.is_overlapping {
+            spread(&self.lanes, &mut stays);
+        }
         let mut done = self
             .lanes
             .iter()
@@ -428,12 +514,11 @@ impl<I, S: Clone + ThreadSafe> Subject<I, S> {
             .collect::<Vec<_>>();
         done.sort_unstable_by_key(|placed| placed.key());
         for placed in done {
-            placed.body.write(&placed.clip, at, baseline);
+            placed.write(at, baseline);
         }
         for (lane, stays) in self.lanes.iter_mut().zip(stays) {
-            let started = lane
-                .clips
-                .partition_point(|placed| placed.clip.start <= at);
+            let started =
+                lane.clips.partition_point(|p| p.start() <= at);
             let count = started.saturating_sub(usize::from(stays));
             forgotten.extend(
                 lane.clips.drain(..count).map(|placed| placed.id),
@@ -446,29 +531,10 @@ impl<I, S: Clone + ThreadSafe> Subject<I, S> {
 /// and those that share one with these.
 fn spread<S>(lanes: &[Lane<S>], marked: &mut [bool]) {
     while let Some(next) = (0..lanes.len()).find(|&nr| {
-        !marked[nr] && lanes[nr].aliases.iter().any(|&a| marked[a])
+        let mut aliases = lanes[nr].aliases.iter();
+        !marked[nr] && aliases.any(|&other| marked[other])
     }) {
         marked[next] = true;
-    }
-}
-
-/// Whether the value of a lane at `to` can be another than what was
-/// written last.
-fn has_moved<S>(lane: &Lane<S>, seen: Seen, to: Moment) -> bool {
-    let changed = lane.changed;
-    let last = seen.at.time.max(to.time);
-    if changed.revision > seen.revision
-        && (seen.revision < changed.previous || changed.from <= last)
-    {
-        return true;
-    }
-    match (lane.at(seen.at), lane.at(to)) {
-        (None, None) => false,
-        (Some(then), Some(now)) if then.id == now.id => {
-            seen.at.time != to.time
-                && seen.at.time.min(to.time) < now.clip.end()
-        }
-        _ => true,
     }
 }
 
@@ -497,7 +563,8 @@ pub(crate) trait Store<W>: Any + ThreadSafe {
         seen: Option<Seen>,
         to: Moment,
         world: &mut W,
-        scratch: &mut Scratch,
+        still: &mut Blocks<Still>,
+        writes: &mut Vec<Write>,
     );
     fn remove(&mut self, at: Location, id: ClipId);
     fn edit(
@@ -550,16 +617,13 @@ fn lanes_mut<I, S>(
 impl<I: SubjectId, S: Clone + ThreadSafe> SourceStore<I, S> {
     fn info_of(&self, lane: &Lane<S>, at: usize) -> Info {
         let placed = &lane.clips[at];
+        let next = lane.clips.get(at + 1).map(Placed::start);
         Info {
             id: placed.id,
-            clip: placed.clip,
+            clip: *placed.clip(),
             order: placed.order,
             field: self.fields[lane.field].field,
-            taken_over_at: lane
-                .clips
-                .get(at + 1)
-                .map(|next| next.clip.start)
-                .filter(|start| *start < placed.clip.end()),
+            taken_over_at: next.filter(|at| *at < placed.end()),
         }
     }
 }
@@ -593,6 +657,14 @@ where
     }
 
     fn bake(&mut self, revision: u64) {
+        // So few that a playhead is quicker with them than without.
+        let most = 64 + self.subjects.len() / 4;
+        let changes = &mut self.changes;
+        if changes.all.len() + self.dirty.len() > most {
+            changes.all.clear();
+            changes.complete_since = revision - 1;
+        }
+        let is_complete = self.dirty.len() <= most;
         let mut todo = Todo::default();
         for at in self.dirty.drain(..) {
             let Some(subject) = &mut self.subjects[at] else {
@@ -602,13 +674,18 @@ where
             if !lanes.any(|lane| lane.dirty_from.is_some()) {
                 continue;
             }
+            self.times.set(at, subject.times());
             // Without a baseline it is dirty again once it has one.
-            if subject.baseline.is_some() {
-                subject.bake(revision, &mut todo);
-                self.spans[at] = subject.span(revision);
-            } else {
-                self.spans[at].ends = subject.span(revision).ends;
+            if subject.baseline.is_none() {
+                continue;
             }
+            subject.bake(revision, &mut todo);
+            if is_complete {
+                changes.all.push((revision, at));
+            }
+        }
+        if !is_complete {
+            changes.complete_since = revision;
         }
     }
 
@@ -617,37 +694,26 @@ where
         seen: Option<Seen>,
         to: Moment,
         world: &mut W,
-        scratch: &mut Scratch,
+        still: &mut Blocks<Still>,
+        writes: &mut Vec<Write>,
     ) {
-        for (span, subject) in self.spans.iter().zip(&self.subjects) {
-            if seen.is_some_and(|seen| span.is_still(seen, to)) {
-                continue;
+        let changes =
+            seen.and_then(|seen| self.changes.since(seen.revision));
+        if let Some(changes) = changes {
+            while still.len() < self.subjects.len() {
+                still.push(Still::NEVER);
             }
-            let Some(subject) = subject else { continue };
-            let Some(baseline) = &subject.baseline else {
-                continue;
-            };
-            subject.writes(seen, to, scratch);
-            if scratch.writes.is_empty() {
-                continue;
+            for &(_, nr) in changes {
+                still.set(nr, Still::NEVER);
             }
-            world.apply_source(subject.id.clone(), |source| {
-                for &(_, nr) in &scratch.writes {
-                    let lane = &subject.lanes[nr];
-                    match lane.at(to) {
-                        Some(placed) => placed.body.write(
-                            &placed.clip,
-                            to.time,
-                            source,
-                        ),
-                        None => {
-                            let field = &self.fields[lane.field];
-                            field.lens.copy(baseline, source);
-                        }
-                    }
-                }
-            });
+        } else {
+            still.fill(self.subjects.len(), Still::NEVER);
         }
+        let at = Still::count(to);
+        still.visit(
+            |still| at.is_some_and(|at| still.contains(at)),
+            |nr| self.show(nr, seen, to, world, writes),
+        );
     }
 
     fn remove(&mut self, at: Location, id: ClipId) {
@@ -669,7 +735,9 @@ where
         if let Some(subject) = &mut self.subjects[subject] {
             let lane = &mut subject.lanes[lane];
             if let Some(mut placed) = lane.remove(id) {
-                edit(&mut placed.clip, &mut placed.order);
+                let mut clip = *placed.clip();
+                edit(&mut clip, &mut placed.order);
+                placed.set_clip(clip);
                 lane.insert(placed);
             }
         }
@@ -699,9 +767,9 @@ where
         for (nr, lane) in lanes_mut(&mut self.subjects) {
             let kept = lane
                 .clips
-                .partition_point(|placed| placed.clip.start <= at);
+                .partition_point(|placed| placed.start() <= at);
             if let Some(first) = lane.clips.get(kept) {
-                lane.mark_dirty(first.clip.start);
+                lane.mark_dirty(first.start());
                 self.dirty.push(nr);
                 let clips = lane.clips.drain(kept..);
                 removed.extend(clips.map(|placed| placed.id));
@@ -713,12 +781,15 @@ where
         for (nr, lane) in lanes_mut(&mut self.subjects) {
             let started = lane
                 .clips
-                .partition_point(|placed| placed.clip.start <= at);
+                .partition_point(|placed| placed.start() <= at);
             let running = lane.clips[..started].last_mut();
             if let Some(placed) =
-                running.filter(|placed| at < placed.clip.end())
+                running.filter(|placed| at < placed.end())
             {
-                placed.clip.stops_at = Some(at);
+                placed.set_clip(Clip {
+                    stops_at: Some(at),
+                    ..*placed.clip()
+                });
                 lane.mark_dirty(at);
                 self.dirty.push(nr);
             }
@@ -730,16 +801,16 @@ where
         at: Duration,
         forgotten: &mut Vec<ClipId>,
     ) {
-        let subjects = self.subjects.iter_mut();
-        for (span, subject) in self.spans.iter_mut().zip(subjects) {
-            if span.starts > at {
-                continue;
-            }
-            if let Some(subject) = subject {
+        self.times.visit(
+            |times| times.forgets > at,
+            |nr| {
+                let Some(subject) = &mut self.subjects[nr] else {
+                    return Times::NOTHING;
+                };
                 subject.forget_before(at, forgotten);
-                *span = subject.span(span.revision);
-            }
-        }
+                subject.times()
+            },
+        );
     }
 
     fn release(
@@ -756,16 +827,16 @@ where
             if subject.baseline.is_none() {
                 continue;
             }
-            let lanes = &mut subject.lanes;
-            let is_done = lanes.iter().all(|l| l.clips.is_empty());
+            let mut lanes = subject.lanes.iter();
+            let is_done = lanes.all(|lane| lane.clips.is_empty());
             if is_done
                 || world.get_source(subject.id.clone()).is_none()
             {
                 let id = subject.id.clone();
                 released.extend(self.remove_subject(&id));
-            } else if self.spans[nr].starts > at {
+            } else if subject.starts() > at {
                 subject.baseline = None;
-                for lane in lanes {
+                for lane in &mut subject.lanes {
                     lane.mark_dirty(Duration::ZERO);
                 }
                 self.new.push(nr);
@@ -775,18 +846,20 @@ where
 
     fn end(&self) -> Duration {
         if self.dirty.is_empty() {
-            let ends = self.spans.iter().map(|span| span.ends);
-            return ends.max().unwrap_or_default();
+            return self.times.all().ends;
         }
         self.lanes()
             .filter_map(|lane| lane.clips.last())
-            .map(|placed| placed.clip.end_of_one_round())
+            .map(|placed| placed.clip().end_of_one_round())
             .max()
             .unwrap_or_default()
     }
 
     fn is_at_rest_from(&self, at: Duration) -> bool {
+        if self.dirty.is_empty() {
+            return self.times.all().rests <= at;
+        }
         let mut last = self.lanes().filter_map(|l| l.clips.last());
-        last.all(|placed| placed.clip.end() <= at)
+        last.all(|placed| placed.end() <= at)
     }
 }

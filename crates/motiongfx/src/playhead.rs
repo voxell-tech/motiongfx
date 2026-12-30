@@ -4,7 +4,9 @@ use alloc::vec::Vec;
 use core::cmp::Ordering;
 use core::time::Duration;
 
-use crate::lane::Key;
+use crate::blocks::{Blocks, Merge};
+use crate::lane::Write;
+use crate::time::nanos;
 use crate::timeline::Timeline;
 
 /// A point in time, on one side of what happens at it.
@@ -30,6 +32,11 @@ impl Moment {
             is_before: true,
         }
     }
+
+    /// Whether what starts at `start` has by then.
+    pub(crate) fn has_started(self, start: Duration) -> bool {
+        start < self.time || (start == self.time && !self.is_before)
+    }
 }
 
 impl Ord for Moment {
@@ -51,19 +58,79 @@ impl From<Duration> for Moment {
     }
 }
 
+/// From when until when something does not move. The moments are
+/// counted in half nanoseconds, which is quicker to compare: the first
+/// half of each is before what happens at it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Still {
+    from: u64,
+    until: u64,
+}
+
+impl Still {
+    pub const NEVER: Self = Self {
+        from: u64::MAX,
+        until: 0,
+    };
+
+    /// `None` for what is centuries away.
+    pub fn count(at: Moment) -> Option<u64> {
+        let half = u64::from(!at.is_before);
+        nanos(at.time)?.checked_mul(2)?.checked_add(half)
+    }
+
+    /// Without the moment `until`, which can be never.
+    pub fn new(from: Moment, until: Option<Moment>) -> Self {
+        Self {
+            from: Self::count(from).unwrap_or(u64::MAX),
+            until: until.and_then(Self::count).unwrap_or(u64::MAX),
+        }
+    }
+
+    /// `at` is a [`Self::count`].
+    pub fn contains(self, at: u64) -> bool {
+        self.from <= at && at < self.until
+    }
+}
+
+impl Merge for Still {
+    /// Always.
+    const NOTHING: Self = Self {
+        from: 0,
+        until: u64::MAX,
+    };
+
+    /// When both are still.
+    fn merge(self, other: Self) -> Self {
+        Self {
+            from: self.from.max(other.from),
+            until: self.until.min(other.until),
+        }
+    }
+
+    fn has_effect(self, all: Self) -> bool {
+        self.from == all.from || self.until == all.until
+    }
+}
+
 /// What a world was written with last.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Seen {
     pub at: Moment,
+    /// The [`Timeline`]'s own number.
+    pub timeline: usize,
     pub revision: u64,
 }
 
-/// Kept from one frame to the next to spare allocations.
+/// What is known from the frames before, so that the next one only
+/// looks at what moves in it.
 #[derive(Default)]
-pub(crate) struct Scratch {
-    pub is_moved: Vec<bool>,
-    /// The lanes to write, by what has each.
-    pub writes: Vec<(Option<Key>, usize)>,
+pub(crate) struct Memory {
+    /// When the subjects of each store are still, around what was seen
+    /// last.
+    pub still: Vec<Blocks<Still>>,
+    /// Kept to spare allocations.
+    pub writes: Vec<Write>,
 }
 
 /// Which end of a section to be at.
@@ -84,7 +151,7 @@ pub enum SectionEnd {
 pub struct Playhead {
     at: Option<Moment>,
     pub(crate) seen: Option<Seen>,
-    pub(crate) scratch: Scratch,
+    pub(crate) memory: Memory,
 }
 
 impl Playhead {
