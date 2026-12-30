@@ -19,13 +19,20 @@ use crate::transition::Transition;
 pub(crate) trait Body<S>: ThreadSafe {
     /// Takes its first value from `source`, and works out its last.
     fn bake(&mut self, source: &S);
-    /// Lets it start at a speed: where the field was a little before.
-    fn lead_from(&mut self, before: &S);
-    /// And where it would be a little after. `ahead` is how far the
-    /// clip's lead is from the first, with the second at 1.
-    fn lead_to(&mut self, after: &S, ahead: f32);
+    /// Lets it start at a speed, which would take it to where it is in
+    /// `source`.
+    fn lead_to(&mut self, source: &S);
     /// Writes the value it has at `at` into `source`.
     fn write(&self, clip: &Clip, at: Duration, source: &mut S);
+    /// Writes where the speed it has at `at` would take it in `by`, if
+    /// it has one.
+    fn write_ahead(
+        &self,
+        clip: &Clip,
+        at: Duration,
+        by: Duration,
+        source: &mut S,
+    );
 }
 
 pub(crate) struct TypedBody<S, T, F> {
@@ -65,17 +72,9 @@ where
         });
     }
 
-    fn lead_from(&mut self, before: &S) {
+    fn lead_to(&mut self, source: &S) {
         if let Some(transition) = &mut self.transition {
-            transition.lead = Some(self.lens.get_ref(before).clone());
-        }
-    }
-
-    fn lead_to(&mut self, after: &S, ahead: f32) {
-        let transition = self.transition.as_mut();
-        if let Some(lead) = transition.and_then(|t| t.lead.as_mut()) {
-            let after = self.lens.get_ref(after);
-            *lead = (self.interp)(lead, after, ahead);
+            transition.lead = Some(self.lens.get_ref(source).clone());
         }
     }
 
@@ -84,6 +83,22 @@ where
             return;
         };
         let value = transition.at(clip, at, self.interp);
+        *self.lens.get_mut(source) = value;
+    }
+
+    fn write_ahead(
+        &self,
+        clip: &Clip,
+        at: Duration,
+        by: Duration,
+        source: &mut S,
+    ) {
+        let Some(transition) = &self.transition else {
+            return;
+        };
+        let value = transition
+            .ahead(clip, at, by, self.interp)
+            .unwrap_or_else(|| transition.at(clip, at, self.interp));
         *self.lens.get_mut(source) = value;
     }
 }
@@ -158,6 +173,17 @@ impl<S: 'static> Placed<S> {
     /// Writes the value it has at `at` into `source`.
     pub fn write(&self, at: Duration, source: &mut S) {
         self.body.write(&self.clip, at, source);
+    }
+
+    /// Writes where the speed it has at `at` would take it in `by`, if
+    /// it has one.
+    pub fn write_ahead(
+        &self,
+        at: Duration,
+        by: Duration,
+        source: &mut S,
+    ) {
+        self.body.write_ahead(&self.clip, at, by, source);
     }
 }
 

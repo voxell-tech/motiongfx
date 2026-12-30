@@ -18,7 +18,6 @@ use crate::lane::{
 };
 use crate::playhead::{Moment, Seen, Still};
 use crate::subject::SubjectId;
-use crate::transition::Sides;
 use crate::world::SubjectSource;
 
 /// Where a clip is: small, as every clip has one.
@@ -381,30 +380,23 @@ impl<I, S: Clone + ThreadSafe> Subject<I, S> {
             }
             let source =
                 source.get_or_insert_with(|| baseline.clone());
-            let show = |lanes: &[Lane<S>], time, source: &mut S| {
-                for &(_, nr, at) in &todo.earlier {
-                    lanes[nr].clips[at].write(time, source);
-                }
-            };
             let start = key.0;
-            show(&self.lanes, start, source);
-            let since = todo
-                .earlier
-                .iter()
-                .map(|&(_, nr, at)| &self.lanes[nr].clips[at])
-                .filter(|p| p.start() < start && start < p.end())
-                .map(Placed::start)
-                .min();
-            self.lanes[nr].clips[at].body.bake(source);
-            let clip = self.lanes[nr].clips[at].clip();
-            let sides =
-                since.and_then(|since| Sides::of(clip, since));
-            if let Some(sides) = sides {
-                show(&self.lanes, sides.before, source);
-                self.lanes[nr].clips[at].body.lead_from(source);
-                show(&self.lanes, sides.after, source);
-                let body = &mut self.lanes[nr].clips[at].body;
-                body.lead_to(source, sides.ahead);
+            let mut is_moving = false;
+            for &(_, nr, at) in &todo.earlier {
+                let placed = &self.lanes[nr].clips[at];
+                placed.write(start, source);
+                is_moving |=
+                    placed.start() < start && start < placed.end();
+            }
+            let placed = &mut self.lanes[nr].clips[at];
+            placed.body.bake(source);
+            let lead = placed.clip().motion.lead();
+            if let Some(lead) = lead.filter(|_| is_moving) {
+                for &(_, nr, at) in &todo.earlier {
+                    let placed = &self.lanes[nr].clips[at];
+                    placed.write_ahead(start, lead, source);
+                }
+                self.lanes[nr].clips[at].body.lead_to(source);
             }
         }
         for lane in &mut self.lanes {

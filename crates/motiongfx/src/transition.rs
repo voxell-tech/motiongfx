@@ -5,11 +5,7 @@ use core::time::Duration;
 
 use motiongfx_interp::interpolation::InterpFn;
 
-use crate::clip::Clip;
-
-/// How far to each side of a clip's start the speed is measured that
-/// its field has there.
-const SPEED_OVER: Duration = Duration::from_millis(2);
+use crate::clip::{Clip, Phase};
 
 /// What the value of a [`Clip`] goes from and to.
 ///
@@ -29,9 +25,9 @@ const SPEED_OVER: Duration = Duration::from_millis(2);
 ///
 /// // A spring takes over after a second, at the speed it has then.
 /// let down = Clip { start: s(1), ..Clip::new(Spring::SMOOTH.into()) };
-/// let before = |time| first.at(&up, time, f32::interp);
-/// let then =
-///     Transition::new(&down, Some(up.start), before, |_| 0.0, f32::interp);
+/// let from = first.at(&up, s(1), f32::interp);
+/// let ahead = |by| first.ahead(&up, s(1), by, f32::interp);
+/// let then = Transition::new(&down, from, ahead, |_| 0.0);
 /// assert_eq!(then.at(&down, s(1), f32::interp), 5.0);
 /// assert!(then.at(&down, ms(1002), f32::interp) > 5.0, "still going up");
 /// assert_eq!(then.at(&down, s(9), f32::interp), 0.0);
@@ -50,58 +46,23 @@ pub struct Transition<T> {
     pub lead: Option<T>,
 }
 
-/// When to look at a value to know its speed at the start of a clip.
-#[derive(Clone, Copy)]
-pub(crate) struct Sides {
-    pub before: Duration,
-    pub after: Duration,
-    /// How far the clip's lead is from `before`, with `after` at 1.
-    pub ahead: f32,
-}
-
-impl Sides {
-    /// `moving_since` is when the clip started that it takes over
-    /// from.
-    pub fn of(clip: &Clip, moving_since: Duration) -> Option<Self> {
-        let lead = clip.motion.lead()?;
-        let before =
-            clip.start.saturating_sub(SPEED_OVER).max(moving_since);
-        let after = clip.start.saturating_add(SPEED_OVER);
-        let span = (after - before).as_secs_f64();
-        let ahead = (clip.start - before + lead).as_secs_f64();
-        Some(Self {
-            before,
-            after,
-            ahead: (ahead / span) as f32,
-        })
-    }
-}
-
 impl<T: Clone> Transition<T> {
-    /// The one of `clip`, which goes to what `to` returns for the
-    /// value it starts with.
+    /// The one of `clip`, which starts with `from` and goes to what
+    /// `to` returns for it.
     ///
-    /// `value` is what the value would be at any time without it.
-    /// `moving_since` is the start of the clip it takes over from, if
-    /// that is still running when this one starts.
+    /// `ahead` is where the value would be in a while if it went on at
+    /// the speed it has when `clip` starts, and `None` if it has none:
+    /// [`Self::ahead`] of the clip that it takes over from.
     pub fn new(
         clip: &Clip,
-        moving_since: Option<Duration>,
-        value: impl Fn(Duration) -> T,
+        from: T,
+        ahead: impl FnOnce(Duration) -> Option<T>,
         to: impl FnOnce(&T) -> T,
-        interp: InterpFn<T>,
     ) -> Self {
-        let from = value(clip.start);
-        let sides =
-            moving_since.and_then(|since| Sides::of(clip, since));
-        let lead = sides.map(|sides| {
-            let (a, b) = (value(sides.before), value(sides.after));
-            interp(&a, &b, sides.ahead)
-        });
         Self {
             to: to(&from),
             from,
-            lead,
+            lead: clip.motion.lead().and_then(ahead),
         }
     }
 
@@ -112,29 +73,62 @@ impl<T: Clone> Transition<T> {
         time: Duration,
         interp: InterpFn<T>,
     ) -> T {
-        let Self { from, to, lead } = self;
         let phase = clip.phase(time);
-        let lead = lead.as_ref().filter(|_| phase.is_first);
-        let (to_last, to_lead) =
-            clip.motion.weights(phase, lead.is_some());
+        let lead = self.lead_in(phase);
+        let weights = clip.motion.weights(phase, lead.is_some());
         // Exact at both ends, whatever the curve's rounding.
-        let is_there = |share: f32| (to_last - share).abs() < 1e-4;
+        let is_there = |share: f32| (weights.0 - share).abs() < 1e-4;
         if phase.progress == 1.0 && is_there(1.0) {
-            to.clone()
+            self.to.clone()
         } else if phase.progress == 0.0 && is_there(0.0) {
-            from.clone()
-        } else if let Some(lead) = lead {
-            // Where it is without that speed, and from there as far as
-            // the lead is from the first value: a parallelogram, by its
-            // center. Never a long way between two values, as there are
-            // two ways round to a rotation.
-            let still = interp(from, to, to_last);
-            let center = interp(lead, &still, 0.5);
-            let moved = interp(from, &center, 2.0);
-            interp(&still, &moved, to_lead)
+            self.from.clone()
         } else {
-            interp(from, to, to_last)
+            self.mix(weights, lead, interp)
         }
+    }
+
+    /// Where the value would be `by` later if it went on at the speed
+    /// it has at `time`. `None` if it has none by then, as `clip` is
+    /// done, or not yet, as it only starts.
+    pub fn ahead(
+        &self,
+        clip: &Clip,
+        time: Duration,
+        by: Duration,
+        interp: InterpFn<T>,
+    ) -> Option<T> {
+        if time <= clip.start || clip.end() <= time {
+            return None;
+        }
+        let phase = clip.phase(time);
+        let lead = self.lead_in(phase);
+        let has_lead = lead.is_some();
+        let weights = clip.motion.weights_ahead(phase, has_lead, by);
+        Some(self.mix(weights, lead, interp))
+    }
+
+    fn lead_in(&self, phase: Phase) -> Option<&T> {
+        self.lead.as_ref().filter(|_| phase.is_first)
+    }
+
+    /// What has these shares of the last value and of `lead`.
+    fn mix(
+        &self,
+        (to_last, to_lead): (f32, f32),
+        lead: Option<&T>,
+        interp: InterpFn<T>,
+    ) -> T {
+        let still = interp(&self.from, &self.to, to_last);
+        let Some(lead) = lead else {
+            return still;
+        };
+        // From where it is without that speed, as far as the lead is
+        // from the first value: a parallelogram, by its center. Never
+        // a long way between two values, as there are two ways round
+        // to a rotation.
+        let center = interp(lead, &still, 0.5);
+        let moved = interp(&self.from, &center, 2.0);
+        interp(&still, &moved, to_lead)
     }
 }
 
@@ -211,27 +205,17 @@ mod tests {
             while let Some((clip, goal)) =
                 next.next_if(|(clip, _)| clip.start <= time)
             {
-                let since = last
+                let at = clip.start;
+                let from = last
                     .as_ref()
-                    .map(|(clip, _)| clip)
-                    .filter(|last| {
-                        last.start < clip.start
-                            && clip.start < last.end()
-                    })
-                    .map(|last| last.start);
-                let before = |time| match &last {
-                    Some((clip, all)) => {
-                        all.at(clip, time, f32::interp)
-                    }
-                    None => 1.0,
+                    .map(|(clip, all)| all.at(clip, at, f32::interp));
+                let ahead = |by| {
+                    let (clip, all) = last.as_ref()?;
+                    all.ahead(clip, at, by, f32::interp)
                 };
-                let new = Transition::new(
-                    clip,
-                    since,
-                    before,
-                    |_| *goal,
-                    f32::interp,
-                );
+                let from = from.unwrap_or(1.0);
+                let new =
+                    Transition::new(clip, from, ahead, |_| *goal);
                 last = Some((*clip, new));
             }
             let (clip, all) = last.as_ref().unwrap();

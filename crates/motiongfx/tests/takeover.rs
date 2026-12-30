@@ -66,3 +66,78 @@ fn a_rotation_goes_on_the_way_it_was_turning() {
         );
     }
 }
+
+/// A clip that starts again from its first value jumps there, and that
+/// is no speed.
+#[test]
+fn a_repeating_clip_is_left_at_the_speed_of_its_round() {
+    let round = |motion| {
+        act((), path!(f32), to(360.0))
+            .with_repeat(Repeat::forever())
+            .with_motion::<World<f32>>(motion)
+    };
+    for at in [ms(2999), s(3), ms(3001)] {
+        let mut timeline =
+            Timeline::from(round(eased(s(1), ease::linear)));
+        let back = act((), path!(f32), to(0.0));
+        timeline.insert(at, back.spring(Spring::SMOOTH));
+        timeline.capture(&World(0.0));
+
+        let mut value =
+            |at| timeline.source_at::<(), f32>(&(), at).unwrap();
+        let a_bit = Duration::from_micros(100);
+        let speed = (value(at + a_bit) - value(at)) * 10_000.0;
+        assert!((speed - 360.0).abs() < 10.0, "{at:?}: {speed}");
+    }
+}
+
+/// Which cannot be seen from one frame to the next: a counter is at
+/// the same number for a while.
+#[test]
+fn a_whole_number_goes_on_at_its_speed() {
+    #[derive(Clone)]
+    struct Both {
+        whole: i32,
+        float: f32,
+    }
+
+    let count = eased(s(1), ease::linear);
+    let back = eased(s(2), ease::cubic::ease_in_out);
+    for at in (400..600).step_by(7).map(ms) {
+        let mut timeline = Timeline::<World<Both>>::new();
+        for (at, goal, motion) in [(s(0), 100, count), (at, 0, back)]
+        {
+            let whole = act((), path!(Both.whole), to(goal));
+            let float = act((), path!(Both.float), to(goal as f32));
+            timeline.insert(at, whole.with_motion(motion));
+            timeline.insert(at, float.with_motion(motion));
+        }
+        timeline.capture(&World(Both {
+            whole: 0,
+            float: 0.0,
+        }));
+        for later in (0..2000).step_by(10).map(ms) {
+            let both =
+                timeline.source_at::<(), Both>(&(), at + later);
+            let Both { whole, float } = both.unwrap();
+            assert!(
+                (whole as f32 - float).abs() < 2.5,
+                "{whole} is not {float}, {later:?} after {at:?}"
+            );
+        }
+    }
+}
+
+/// Nothing but a very long one, which is no reason to panic.
+#[test]
+fn a_curve_without_an_end_can_take_over() {
+    let up = act((), path!(f32), to(10.0));
+    let mut timeline = Timeline::<World<f32>>::from(up.play(s(1)));
+    let on = eased(Duration::MAX, ease::cubic::ease_in_out);
+    let on = act((), path!(f32), to(0.0)).with_motion(on);
+    timeline.insert(ms(500), on);
+    timeline.capture(&World(0.0));
+    let value = timeline.source_at::<(), f32>(&(), ms(1500));
+    // At 10 a second, for a second.
+    assert!((value.unwrap() - 15.0).abs() < 0.01, "{value:?}");
+}

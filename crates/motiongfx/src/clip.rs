@@ -48,8 +48,8 @@ impl Motion {
         }
     }
 
-    /// The time a clip's lead is ahead, when it starts at the speed of
-    /// the clip it takes over from; `None` when it has its own speed.
+    /// The time a clip's lead is ahead, when it starts at the speed its
+    /// field has; `None` when it has its own speed.
     pub(crate) fn lead(&self) -> Option<Duration> {
         match self {
             Self::Ease { duration, ease } => {
@@ -101,6 +101,29 @@ impl Motion {
                 }
             }
         }
+    }
+
+    /// What [`Self::weights`] would be `by` later if they went on at
+    /// the speed they have in `phase`.
+    pub(crate) fn weights_ahead(
+        &self,
+        phase: Phase,
+        has_lead: bool,
+        by: Duration,
+    ) -> (f32, f32) {
+        // Measured from a bit before to a bit after, both within the
+        // time it plays once: it can start again somewhere else.
+        const BIT: f32 = 1.0 / 1024.0;
+        let at = |progress| {
+            self.weights(Phase { progress, ..phase }, has_lead)
+        };
+        let first = (phase.progress - BIT).max(0.0);
+        let last = (phase.progress + BIT).min(1.0);
+        let secs = (last - first) * phase.once.as_secs_f32();
+        let times = by.as_secs_f32() / secs;
+        let times = if phase.is_backward { -times } else { times };
+        let (now, a, b) = (at(phase.progress), at(first), at(last));
+        (now.0 + (b.0 - a.0) * times, now.1 + (b.1 - a.1) * times)
     }
 }
 
@@ -170,6 +193,8 @@ pub(crate) struct Phase {
     pub progress: f32,
     /// Whether it plays for the first time.
     pub is_first: bool,
+    /// Whether it goes from its last value to its first.
+    pub is_backward: bool,
     /// How long it plays each time.
     pub once: Duration,
 }
@@ -253,6 +278,7 @@ impl Clip {
         Phase {
             progress: if is_backward { 1.0 - rest } else { rest },
             is_first: round == 0,
+            is_backward,
             once,
         }
     }
