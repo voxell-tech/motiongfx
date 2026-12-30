@@ -1,9 +1,11 @@
 //! Reading a scene and playing it.
 
+use std::time::Instant;
+
 use motiongfx::prelude::*;
 use motiongfx_scene::motions::Motions;
 use motiongfx_scene::prelude::*;
-use serde_json::json;
+use serde_json::{Value, json};
 
 mod common;
 use common::{World, registry, scene, world_at};
@@ -199,6 +201,28 @@ fn what_makes_no_sense_is_named_and_kept() {
     // in the scene and has the field.
     assert_eq!(title(s(0)), 0.5);
     assert_eq!(title(s(2)), 1.0);
+}
+
+/// To find one took as many steps as the scene has nodes.
+#[test]
+fn many_loops_take_no_longer_than_as_many_groups() {
+    let layout = |is_loop: bool| {
+        let group = |nr: usize| {
+            let parent = is_loop.then(|| format!("{}", nr ^ 1));
+            let group = json!({ "kind": "chain", "in": parent });
+            (format!("{nr}"), group)
+        };
+        let nodes = (0..4000).map(group).collect::<Value>();
+        let scene = scene(json!({ "nodes": nodes }));
+        let start = Instant::now();
+        let layout = Layout::new(&scene, &Motions::default());
+        (layout.problems.len(), start.elapsed())
+    };
+    let (problems, groups) = layout(false);
+    assert_eq!(problems, 0);
+    let (problems, loops) = layout(true);
+    assert_eq!(problems, 2000);
+    assert!(loops < 50 * groups, "{loops:?}, not {groups:?}");
 }
 
 #[test]

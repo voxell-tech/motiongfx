@@ -369,8 +369,11 @@ impl<'a> Placing<'a> {
                 let parent = self.scene.nodes[id].parent.as_ref();
                 parent.unwrap_or(id)
             };
-            let steps = self.scene.nodes.len();
-            let first = (0..steps).fold(id, |id, _| up(id));
+            let mut seen = HashSet::new();
+            let mut first = id;
+            while seen.insert(first) {
+                first = up(first);
+            }
             let mut all = alloc::format!("`{first}`");
             let mut next = up(first);
             while next != first {
