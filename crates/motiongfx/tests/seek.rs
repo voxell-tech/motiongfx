@@ -184,3 +184,93 @@ fn a_playhead_goes_on_while_something_repeats_forever() {
     assert_eq!(playhead.time(), s(5));
     assert!(playhead.is_at_end(&timeline));
 }
+
+fn two_sections() -> Timeline<World> {
+    Timeline::from_sections([move_x(10.0), move_x(20.0)])
+}
+
+#[test]
+fn to_rewind_by_nothing_stays_in_the_section() {
+    let timeline = two_sections();
+    let mut playhead = Playhead::new();
+    let at = playhead.advance(&timeline, s(5)).moment();
+    assert_eq!(playhead.rewind(&timeline, s(0)).moment(), at);
+    assert_eq!(playhead.section(&timeline), 0);
+}
+
+#[test]
+fn a_playhead_goes_on_when_its_stop_is_gone() {
+    let mut timeline = two_sections();
+    let mut playhead = Playhead::new();
+    playhead.advance(&timeline, s(1));
+    assert!(playhead.is_at_section_end(&timeline));
+    timeline.clear_markers();
+    assert!(!playhead.is_at_section_end(&timeline));
+    playhead.advance(&timeline, ms(500));
+    assert_eq!(playhead.time(), ms(1500));
+}
+
+/// However it gets there, so that whoever waits for it does not wait
+/// for good.
+#[test]
+fn a_playhead_comes_to_rest_once() {
+    let comes = |playhead: &mut Playhead, timeline: &_| {
+        let frames = [(); 4].map(|()| {
+            playhead.advance(timeline, ms(600)).has_come_to_rest()
+        });
+        frames.into_iter().filter(|comes| *comes).count()
+    };
+    let mut timeline = two_sections();
+    let mut playhead = Playhead::new();
+    assert_eq!(comes(&mut playhead, &timeline), 1);
+    playhead.enter_section(&timeline, 1, SectionEnd::Start);
+    assert_eq!(comes(&mut playhead, &timeline), 1);
+    // Back, and there again.
+    let frames = [(); 3].map(|()| {
+        playhead.rewind(&timeline, ms(600)).has_come_to_rest()
+    });
+    assert_eq!(frames, [false, true, false]);
+    assert_eq!(comes(&mut playhead, &timeline), 1);
+
+    // It becomes longer, and shorter than where it is.
+    let more = timeline.insert(s(2), move_x(30.0));
+    assert_eq!(comes(&mut playhead, &timeline), 1);
+    let more_yet = timeline.insert(s(3), move_x(40.0));
+    playhead.advance(&timeline, ms(500));
+    assert!(!playhead.has_come_to_rest());
+    timeline.remove(more_yet[0]);
+    timeline.remove(more[0]);
+    assert_eq!(comes(&mut playhead, &timeline), 1);
+    assert_eq!(playhead.time(), ms(3500));
+
+    // It is put there, or beyond.
+    for at in [Moment::before(s(1)), s(2).into(), s(9).into()] {
+        assert_eq!(comes(playhead.seek(at), &timeline), 0, "{at:?}");
+    }
+    playhead.enter_section(&timeline, 0, SectionEnd::End);
+    assert_eq!(comes(&mut playhead, &timeline), 0);
+    assert_eq!(comes(playhead.seek(ms(1500)), &timeline), 1);
+
+    // Another timeline, in which it is done at once.
+    let nothing = Timeline::new();
+    assert_eq!(comes(&mut playhead, &nothing), 1);
+    assert_eq!(comes(&mut Playhead::new(), &nothing), 1);
+    playhead.enter_section(&nothing, 0, SectionEnd::Start);
+    assert_eq!(comes(&mut playhead, &nothing), 1);
+}
+
+#[test]
+fn a_subject_can_be_forgotten_in_another_timeline() {
+    let mut world = world_starting_at(Vec3::default());
+    let mut timeline = there_and_on();
+    let mut playhead = Playhead::new();
+    timeline.apply(&mut playhead, &mut world);
+    let mut other = Timeline::<World>::new();
+    for id in 5..40 {
+        let scale = act(id, path!(Transform.scale), to(1.0));
+        other.insert(s(0), scale.play(s(1)));
+    }
+    playhead.forget_subject(&other, &30_u32);
+    timeline.apply(playhead.seek(ms(500)), &mut world);
+    assert_near(world.subjects[&CUBE].translation.x, 5.0);
+}

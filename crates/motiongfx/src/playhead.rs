@@ -149,6 +149,25 @@ pub enum SectionEnd {
     End,
 }
 
+/// How a playhead has come to where it is.
+#[derive(Clone, Copy, Debug, Default)]
+enum Arrival {
+    /// It starts from there: it is new, or has entered a section.
+    #[default]
+    Start,
+    /// It was put there.
+    Sought,
+    /// It has played there.
+    Played {
+        /// The [`Timeline`]'s own number.
+        timeline: usize,
+        /// The end of the section it rests at.
+        rests: Option<SectionEnd>,
+        /// Whether it did not rest there before.
+        has_come: bool,
+    },
+}
+
 /// Where one viewer is in a [`Timeline`], and what that viewer's world
 /// was written with last.
 ///
@@ -159,6 +178,7 @@ pub enum SectionEnd {
 #[derive(Default)]
 pub struct Playhead {
     at: Option<Moment>,
+    arrival: Arrival,
     pub(crate) seen: Option<Seen>,
     pub(crate) memory: Memory,
 }
@@ -179,6 +199,7 @@ impl Playhead {
     /// Goes to any moment, past stops and past the end.
     pub fn seek(&mut self, to: impl Into<Moment>) -> &mut Self {
         self.at = Some(to.into());
+        self.arrival = Arrival::Sought;
         self
     }
 
@@ -191,19 +212,26 @@ impl Playhead {
         by: Duration,
     ) -> &mut Self {
         let at = self.moment();
-        if at.is_before {
-            return self;
+        if self.is_at_stop(timeline) {
+            return self.play_to(timeline, at, SectionEnd::End);
         }
         let to = at.time.saturating_add(by);
         let stop = timeline.stops().find(|stop| *stop > at.time);
         let end = timeline.duration();
-        self.seek(match stop {
+        let to = match stop {
             Some(stop) if to >= stop => Moment::before(stop),
             _ if to > end && timeline.is_at_rest_from(end) => {
                 end.max(at.time).into()
             }
             _ => to.into(),
-        })
+        };
+        self.play_to(timeline, to, SectionEnd::End)
+    }
+
+    /// Whether it rests before a stop that is still there.
+    fn is_at_stop<W: 'static>(&self, timeline: &Timeline<W>) -> bool {
+        let at = self.moment();
+        at.is_before && timeline.stops().any(|stop| stop == at.time)
     }
 
     /// Goes backward, as far as the start of the section.
@@ -212,9 +240,71 @@ impl Playhead {
         timeline: &Timeline<W>,
         by: Duration,
     ) -> &mut Self {
+        if by.is_zero() {
+            if let Arrival::Played { has_come, .. } =
+                &mut self.arrival
+            {
+                *has_come = false;
+            }
+            return self;
+        }
         let at = self.moment();
         let (start, _) = timeline.section(self.section(timeline));
-        self.seek(at.time.saturating_sub(by).max(start))
+        let to = at.time.saturating_sub(by).max(start);
+        self.play_to(timeline, to.into(), SectionEnd::Start)
+    }
+
+    /// Goes to `to` on the way to one end of the section.
+    fn play_to<W: 'static>(
+        &mut self,
+        timeline: &Timeline<W>,
+        to: Moment,
+        end: SectionEnd,
+    ) -> &mut Self {
+        let has_rested = match self.arrival {
+            Arrival::Start => false,
+            Arrival::Sought => self.rests_at(timeline, end),
+            Arrival::Played {
+                timeline: nr,
+                rests,
+                ..
+            } => nr == timeline.nr && rests == Some(end),
+        };
+        let has_moved = self.moment() != to;
+        self.at = Some(to);
+        let is_resting = self.rests_at(timeline, end);
+        self.arrival = Arrival::Played {
+            timeline: timeline.nr,
+            rests: is_resting.then_some(end),
+            has_come: is_resting && (has_moved || !has_rested),
+        };
+        self
+    }
+
+    fn rests_at<W: 'static>(
+        &self,
+        timeline: &Timeline<W>,
+        end: SectionEnd,
+    ) -> bool {
+        match end {
+            SectionEnd::Start => {
+                let section = self.section(timeline);
+                let (start, _) = timeline.section(section);
+                self.moment() == start.into()
+            }
+            SectionEnd::End => self.is_at_section_end(timeline),
+        }
+    }
+
+    /// Whether the last [`Self::advance`] has come to rest at the end
+    /// of a section, or the last [`Self::rewind`] at its start: it got
+    /// there, there was nothing to play, or the timeline has become
+    /// shorter than where it is.
+    ///
+    /// Not if it rested there before, or was put there with
+    /// [`Self::seek`].
+    pub fn has_come_to_rest(&self) -> bool {
+        matches!(self.arrival, Arrival::Played { has_come: true, .. })
     }
 
     /// The number of the section it is in, from 0.
@@ -230,6 +320,9 @@ impl Playhead {
     }
 
     /// Goes to one end of a section; the last one if there are fewer.
+    ///
+    /// From the start of one where there is nothing to play, it comes
+    /// to rest as it plays on ([`Self::has_come_to_rest`]).
     pub fn enter_section<W: 'static>(
         &mut self,
         timeline: &Timeline<W>,
@@ -239,11 +332,15 @@ impl Playhead {
         let last = timeline.stops().count();
         let section = section.min(last);
         let (from, to) = timeline.section(section);
-        self.seek(match end {
-            SectionEnd::Start => Moment::after(from),
-            SectionEnd::End if section == last => Moment::after(to),
-            SectionEnd::End => Moment::before(to),
-        })
+        match end {
+            SectionEnd::Start => {
+                self.seek(from);
+                self.arrival = Arrival::Start;
+                self
+            }
+            SectionEnd::End if section == last => self.seek(to),
+            SectionEnd::End => self.seek(Moment::before(to)),
+        }
     }
 
     /// Whether it rests at the end of its section.
@@ -251,7 +348,7 @@ impl Playhead {
         &self,
         timeline: &Timeline<W>,
     ) -> bool {
-        self.moment().is_before || self.is_at_end(timeline)
+        self.is_at_stop(timeline) || self.is_at_end(timeline)
     }
 
     /// Whether it rests at the end of the timeline, with nothing that
@@ -279,6 +376,10 @@ impl Playhead {
         timeline: &Timeline<W>,
         id: &I,
     ) {
+        // Of another timeline everything is written anyway.
+        if self.seen.is_none_or(|seen| seen.timeline != timeline.nr) {
+            return;
+        }
         let places = timeline.places(id);
         for (shown, nr) in self.memory.shown.iter_mut().zip(places) {
             if let Some(nr) =
