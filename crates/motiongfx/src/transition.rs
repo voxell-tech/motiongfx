@@ -116,7 +116,7 @@ impl<T: Clone> Transition<T> {
         let phase = clip.phase(time);
         let lead = lead.as_ref().filter(|_| phase.is_first);
         let (to_last, to_lead) =
-            clip.motion.weights(phase.progress, lead.is_some());
+            clip.motion.weights(phase, lead.is_some());
         // Exact at both ends, whatever the curve's rounding.
         let is_there = |share: f32| (to_last - share).abs() < 1e-4;
         if phase.progress == 1.0 && is_there(1.0) {

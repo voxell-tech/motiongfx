@@ -7,6 +7,8 @@ use core::time::Duration;
 use motiongfx_interp::ease::EaseFn;
 use motiongfx_interp::spring::Spring;
 
+use crate::time::nanos;
+
 /// Identifies a clip within its [`Timeline`](crate::timeline::Timeline).
 /// It is never used again for another one.
 #[derive(
@@ -57,13 +59,14 @@ impl Motion {
         }
     }
 
-    /// What the clip's value is at `progress`, as shares of its last
+    /// What the clip's value is in `phase`, as shares of its last
     /// value and of its lead. The rest is its first value's share.
     pub(crate) fn weights(
         &self,
-        progress: f32,
+        phase: Phase,
         has_lead: bool,
     ) -> (f32, f32) {
+        let progress = phase.progress;
         match self {
             Self::Ease { ease, .. } => {
                 // Leaves at a speed of 1, and has no effect on where
@@ -77,7 +80,7 @@ impl Motion {
                 (ease(progress), lead)
             }
             Self::Spring(spring) => {
-                let secs = progress * spring.duration().as_secs_f32();
+                let secs = progress * phase.once.as_secs_f32();
                 // What is left of it at the end is faded out, so it
                 // ends exactly on its last value.
                 let squared = progress * progress;
@@ -162,6 +165,22 @@ pub(crate) struct Phase {
     pub progress: f32,
     /// Whether it plays for the first time.
     pub is_first: bool,
+    /// How long it plays each time.
+    pub once: Duration,
+}
+
+/// How often `once` fits into `elapsed`, and the rest as a share of
+/// it.
+fn rounds(elapsed: Duration, once: Duration) -> (u128, f32) {
+    if let Some((elapsed, once)) = nanos(elapsed).zip(nanos(once)) {
+        let round = elapsed / once;
+        let rest = elapsed - round * once;
+        return (round.into(), (rest as f64 / once as f64) as f32);
+    }
+    let (elapsed, once) = (elapsed.as_nanos(), once.as_nanos());
+    let round = elapsed / once;
+    let rest = elapsed - round * once;
+    (round, (rest as f64 / once as f64) as f32)
 }
 
 impl Clip {
@@ -207,19 +226,21 @@ impl Clip {
 
     pub(crate) fn phase(&self, at: Duration) -> Phase {
         let at = at.min(self.stops_at.unwrap_or(Duration::MAX));
-        let once = self.motion.duration().as_nanos();
-        let elapsed = at.saturating_sub(self.start).as_nanos();
+        let once = self.motion.duration();
+        let elapsed = at.saturating_sub(self.start);
         let last = self
             .repeat
             .times
             .map(|times| u128::from(times.get()) - 1);
-        let (round, rest) = match (elapsed.checked_div(once), last) {
+        let (round, rest) = if once.is_zero() {
             // Done as soon as it starts.
-            (None, last) => (last.unwrap_or(0), 1.0),
-            (Some(round), Some(last)) if round > last => (last, 1.0),
-            (Some(round), _) => {
-                let rest = elapsed - round * once;
-                (round, (rest as f64 / once as f64) as f32)
+            (last.unwrap_or(0), 1.0)
+        } else {
+            match (rounds(elapsed, once), last) {
+                ((round, _), Some(last)) if round > last => {
+                    (last, 1.0)
+                }
+                (playing, _) => playing,
             }
         };
         let is_backward =
@@ -227,6 +248,7 @@ impl Clip {
         Phase {
             progress: if is_backward { 1.0 - rest } else { rest },
             is_first: round == 0,
+            once,
         }
     }
 }

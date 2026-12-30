@@ -34,6 +34,13 @@ pub const fn ns(nanos: u64) -> Duration {
     Duration::from_nanos(nanos)
 }
 
+/// `None` for what is centuries long. 64 bits are much quicker than
+/// the 128 of [`Duration::as_nanos`] to divide and to convert.
+pub(crate) fn nanos(time: Duration) -> Option<u64> {
+    let secs = time.as_secs().checked_mul(1_000_000_000)?;
+    secs.checked_add(time.subsec_nanos().into())
+}
+
 /// A half-open time span `[start, end)`.
 #[derive(Default, Debug, PartialEq, Eq, Clone, Copy)]
 pub struct Range {
