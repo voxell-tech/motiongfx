@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use benchmark::Case;
 use bevy_app::prelude::*;
+use bevy_asset::AssetPlugin;
 use bevy_ecs::prelude::*;
 use bevy_ecs::schedule::SingleThreadedExecutor;
 use bevy_motiongfx::prelude::*;
@@ -19,7 +20,11 @@ const LONG: Duration = Duration::from_secs(1_000_000);
 
 fn app(count: usize) -> (App, Vec<Entity>) {
     let mut app = App::new();
-    app.add_plugins(TimePlugin);
+    app.add_plugins((
+        TaskPoolPlugin::default(),
+        TimePlugin,
+        AssetPlugin::default(),
+    ));
     app.insert_resource(TimeUpdateStrategy::ManualDuration(FRAME));
     // Threads would be measured by how busy the computer is.
     app.edit_schedule(PostUpdate, |schedule| {

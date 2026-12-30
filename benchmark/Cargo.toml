@@ -32,8 +32,9 @@ perf-event = "0.4"
 
 [dev-dependencies]
 bevy_app = { workspace = true }
+bevy_asset = { workspace = true }
 bevy_ecs = { workspace = true }
-bevy_motiongfx = { workspace = true, features = ["std", "transform"] }
+bevy_motiongfx = { workspace = true, features = ["std", "scene"] }
 bevy_time = { workspace = true }
 bevy_transform = { workspace = true }
 motiongfx = { workspace = true, features = ["std"] }

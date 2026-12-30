@@ -481,6 +481,7 @@ version = "0.5.0"
 dependencies = [
  "allocation-counter",
  "bevy_app",
+ "bevy_asset",
  "bevy_ecs",
  "bevy_motiongfx",
  "bevy_time",
