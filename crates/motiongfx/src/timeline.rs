@@ -164,7 +164,7 @@ impl<W: 'static> Timeline<W> {
             return false;
         };
         self.changed();
-        self.stores[location.store].1.remove(location, id);
+        self.stores[location.store as usize].1.remove(location, id);
         true
     }
 
@@ -177,7 +177,9 @@ impl<W: 'static> Timeline<W> {
             return false;
         };
         self.changed();
-        self.stores[location.store].1.edit(location, id, &mut edit);
+        self.stores[location.store as usize]
+            .1
+            .edit(location, id, &mut edit);
         true
     }
 
@@ -444,7 +446,7 @@ impl<W: 'static> Timeline<W> {
 
     pub fn clip(&self, id: ClipId) -> Option<PlacedClip> {
         let location = *self.locations.get(&id)?;
-        let store = &self.stores[location.store].1;
+        let store = &self.stores[location.store as usize].1;
         store.info(location, id).map(PlacedClip::from)
     }
 

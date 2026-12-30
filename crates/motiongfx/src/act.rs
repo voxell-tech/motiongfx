@@ -214,9 +214,9 @@ where
             },
         );
         Location {
-            store,
-            subject,
-            lane,
+            store: store as u32,
+            subject: subject as u32,
+            lane: lane as u32,
         }
     }
 }

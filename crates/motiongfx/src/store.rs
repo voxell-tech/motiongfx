@@ -12,18 +12,20 @@ use hashbrown::HashMap;
 
 use crate::ThreadSafe;
 use crate::clip::{Clip, ClipId};
-use crate::lane::{Changed, Key, Lane, Placed, is_aliasing};
+use crate::lane::{
+    Changed, CopyField, Key, Lane, Placed, is_aliasing,
+};
 use crate::playhead::{Moment, Scratch, Seen};
 use crate::subject::SubjectId;
 use crate::transition::Sides;
 use crate::world::SubjectSource;
 
-/// Where a clip is.
+/// Where a clip is: small, as every clip has one.
 #[derive(Clone, Copy)]
 pub(crate) struct Location {
-    pub store: usize,
-    pub subject: usize,
-    pub lane: usize,
+    pub store: u32,
+    pub subject: u32,
+    pub lane: u32,
 }
 
 struct Subject<I, S> {
@@ -65,11 +67,18 @@ impl Span {
     }
 }
 
+/// A field that moves in some of the subjects.
+struct FieldOf<S> {
+    field: UntypedField,
+    lens: Box<dyn CopyField<S>>,
+}
+
 pub(crate) struct SourceStore<I, S> {
     indices: HashMap<I, usize>,
     /// `None` once removed, so the others keep their place, until
     /// another one takes it.
     subjects: Vec<Option<Subject<I, S>>>,
+    fields: Vec<FieldOf<S>>,
     /// One for each subject, up to date once baked.
     spans: Vec<Span>,
     /// The subjects to bake.
@@ -85,6 +94,7 @@ impl<I, S> Default for SourceStore<I, S> {
         Self {
             indices: HashMap::default(),
             subjects: Vec::new(),
+            fields: Vec::new(),
             spans: Vec::new(),
             dirty: Vec::new(),
             new: Vec::new(),
@@ -101,6 +111,13 @@ impl<I: SubjectId, S: Clone + ThreadSafe> SourceStore<I, S> {
         field: UntypedField,
         lens: Lens<S, T>,
     ) -> (usize, usize) {
+        let mut fields = self.fields.iter();
+        let nr = fields.position(|known| known.field == field);
+        let nr = nr.unwrap_or_else(|| {
+            let lens = Box::new(lens);
+            self.fields.push(FieldOf { field, lens });
+            self.fields.len() - 1
+        });
         let at =
             *self.indices.entry(id.clone()).or_insert_with(|| {
                 let at = self.free.pop().unwrap_or_else(|| {
@@ -118,7 +135,7 @@ impl<I: SubjectId, S: Clone + ThreadSafe> SourceStore<I, S> {
             });
         let subject =
             self.subjects[at].as_mut().expect("an indexed subject");
-        (at, subject.lane(field, lens))
+        (at, subject.lane(nr, &self.fields))
     }
 
     pub fn place(
@@ -189,28 +206,25 @@ struct Todo {
 }
 
 impl<I, S: Clone + ThreadSafe> Subject<I, S> {
-    fn lane<T: Clone + ThreadSafe>(
-        &mut self,
-        field: UntypedField,
-        lens: Lens<S, T>,
-    ) -> usize {
+    fn lane(&mut self, field: usize, fields: &[FieldOf<S>]) -> usize {
         let existing =
             self.lanes.iter().position(|lane| lane.field == field);
         existing.unwrap_or_else(|| {
             let nr = self.lanes.len();
+            let path = |nr: usize| fields[nr].field.field_path();
             let mut aliases = Vec::new();
             for (other, lane) in self.lanes.iter_mut().enumerate() {
-                if is_aliasing(
-                    lane.field.field_path(),
-                    field.field_path(),
-                ) {
+                if is_aliasing(path(lane.field), path(field)) {
                     lane.aliases.push(nr);
                     aliases.push(other);
                 }
             }
+            if self.lanes.is_empty() {
+                // Many have one, and there can be many of them.
+                self.lanes.reserve_exact(1);
+            }
             self.lanes.push(Lane {
                 field,
-                copy: Box::new(lens),
                 clips: Vec::new(),
                 aliases,
                 dirty_from: None,
@@ -533,18 +547,20 @@ fn lanes_mut<I, S>(
     })
 }
 
-fn info_of<S>(lane: &Lane<S>, at: usize) -> Info {
-    let placed = &lane.clips[at];
-    Info {
-        id: placed.id,
-        clip: placed.clip,
-        order: placed.order,
-        field: lane.field,
-        taken_over_at: lane
-            .clips
-            .get(at + 1)
-            .map(|next| next.clip.start)
-            .filter(|start| *start < placed.clip.end()),
+impl<I: SubjectId, S: Clone + ThreadSafe> SourceStore<I, S> {
+    fn info_of(&self, lane: &Lane<S>, at: usize) -> Info {
+        let placed = &lane.clips[at];
+        Info {
+            id: placed.id,
+            clip: placed.clip,
+            order: placed.order,
+            field: self.fields[lane.field].field,
+            taken_over_at: lane
+                .clips
+                .get(at + 1)
+                .map(|next| next.clip.start)
+                .filter(|start| *start < placed.clip.end()),
+        }
     }
 }
 
@@ -624,7 +640,10 @@ where
                             to.time,
                             source,
                         ),
-                        None => lane.copy.copy(baseline, source),
+                        None => {
+                            let field = &self.fields[lane.field];
+                            field.lens.copy(baseline, source);
+                        }
                     }
                 }
             });
@@ -632,9 +651,10 @@ where
     }
 
     fn remove(&mut self, at: Location, id: ClipId) {
-        self.dirty.push(at.subject);
-        if let Some(subject) = &mut self.subjects[at.subject] {
-            subject.lanes[at.lane].remove(id);
+        let (subject, lane) = (at.subject as usize, at.lane as usize);
+        self.dirty.push(subject);
+        if let Some(subject) = &mut self.subjects[subject] {
+            subject.lanes[lane].remove(id);
         }
     }
 
@@ -644,9 +664,10 @@ where
         id: ClipId,
         edit: &mut dyn FnMut(&mut Clip, &mut u64),
     ) {
-        self.dirty.push(at.subject);
-        if let Some(subject) = &mut self.subjects[at.subject] {
-            let lane = &mut subject.lanes[at.lane];
+        let (subject, lane) = (at.subject as usize, at.lane as usize);
+        self.dirty.push(subject);
+        if let Some(subject) = &mut self.subjects[subject] {
+            let lane = &mut subject.lanes[lane];
             if let Some(mut placed) = lane.remove(id) {
                 edit(&mut placed.clip, &mut placed.order);
                 lane.insert(placed);
@@ -655,17 +676,17 @@ where
     }
 
     fn info(&self, at: Location, id: ClipId) -> Option<Info> {
-        let lane =
-            &self.subjects[at.subject].as_ref()?.lanes[at.lane];
+        let subject = self.subjects[at.subject as usize].as_ref()?;
+        let lane = &subject.lanes[at.lane as usize];
         let at =
             lane.clips.iter().position(|placed| placed.id == id)?;
-        Some(info_of(lane, at))
+        Some(self.info_of(lane, at))
     }
 
     fn for_each(&self, call: &mut dyn FnMut(Info)) {
         for lane in self.lanes() {
             for at in 0..lane.clips.len() {
-                call(info_of(lane, at));
+                call(self.info_of(lane, at));
             }
         }
     }

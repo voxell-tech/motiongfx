@@ -5,7 +5,6 @@ use alloc::boxed::Box;
 use alloc::vec::Vec;
 use core::time::Duration;
 
-use field_path::field::UntypedField;
 use field_path::lens::Lens;
 use field_path::path::Path;
 use motiongfx_interp::interpolation::InterpFn;
@@ -134,8 +133,8 @@ pub(crate) struct Changed {
 }
 
 pub(crate) struct Lane<S> {
-    pub field: UntypedField,
-    pub copy: Box<dyn CopyField<S>>,
+    /// Its number in the store.
+    pub field: usize,
     /// By [`Placed::key`].
     pub clips: Vec<Placed<S>>,
     /// The other lanes of the subject with a part of the same field.
@@ -167,6 +166,10 @@ impl<S> Lane<S> {
         let at = self
             .clips
             .partition_point(|other| other.key() < placed.key());
+        if self.clips.is_empty() {
+            // Most have one, and many never get another.
+            self.clips.reserve_exact(1);
+        }
         self.clips.insert(at, placed);
     }
 
