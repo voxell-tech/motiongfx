@@ -234,6 +234,14 @@ pub(crate) struct Changed {
     pub from: u64,
 }
 
+/// Another lane with a part of the same field.
+#[derive(Clone, Copy)]
+pub(crate) struct Alias {
+    pub lane: u32,
+    /// Whether all of the field is in that lane's.
+    pub is_whole: bool,
+}
+
 pub(crate) struct Lane<S> {
     /// Its number in the store.
     pub field: u32,
@@ -246,7 +254,7 @@ pub(crate) struct Lane<S> {
     /// By [`Placed::key`].
     pub clips: Vec<Placed<S>>,
     /// The other lanes of the subject with a part of the same field.
-    pub aliases: Vec<usize>,
+    pub aliases: Vec<Alias>,
     /// Its clips from this moment on have to be baked.
     pub dirty_from: Option<Duration>,
     pub changed: Changed,
@@ -256,6 +264,10 @@ pub(crate) struct Lane<S> {
 }
 
 impl<S: 'static> Lane<S> {
+    pub fn aliases(&self) -> impl Iterator<Item = usize> + '_ {
+        self.aliases.iter().map(|alias| alias.lane as usize)
+    }
+
     pub fn mark_dirty(&mut self, from: Duration) {
         self.dirty_from = Some(match self.dirty_from {
             Some(earlier) => earlier.min(from),

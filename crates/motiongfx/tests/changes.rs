@@ -652,3 +652,61 @@ fn a_cue_goes_from_where_the_world_moved_that_field() {
     frame(&mut live, &mut world, ms(500));
     assert_near(world.subjects[&CUBE].translation.y, 30.5);
 }
+
+/// Whether it is not there anymore or has never been.
+#[test]
+fn what_is_cued_for_nobody_is_released() {
+    let mut world = world_starting_at(Vec3::default());
+    let mut live = LiveTimeline::<World>::new();
+    let mut playhead = Playhead::new();
+    let mut frame = |live: &mut LiveTimeline<World>| {
+        live.advance(s(2));
+        live.apply(&mut playhead, &mut world);
+        live.release(&world);
+        live.timeline().clips().len()
+    };
+    let grow = |id| act(id, path!(Transform.scale), by(1.0));
+    for id in 1000..1100 {
+        live.cue(grow(id).play(s(1)));
+        assert_eq!(frame(&mut live), 0);
+    }
+    // It can still come, for what goes on by then.
+    let pulse = grow(7).with_repeat(Repeat::forever());
+    live.cue(pulse.play(s(1)));
+    for _ in 0..100 {
+        let x = path!(Transform.translation.x);
+        live.cue(act(7, x, to(5.0)).play(s(1)));
+        assert_eq!(frame(&mut live), 1);
+    }
+}
+
+/// A part of a field that repeats forever, until something takes over
+/// the whole field.
+#[test]
+fn what_is_covered_does_not_move() {
+    let mut world = world_starting_at(Vec3::default());
+    let mut live = LiveTimeline::<World>::new();
+    let mut playhead = Playhead::new();
+    let pulse = act(CUBE, path!(Transform.translation.x), to(5.0))
+        .with_repeat(Repeat::forever());
+    live.cue(pulse.play(s(1)));
+    let y = act(CUBE, path!(Transform.translation.y), to(1.0))
+        .with_repeat(Repeat::forever());
+    live.cue_at(s(5), y.play(s(1)));
+    let whole = vec3(9.0, 9.0, 9.0);
+    let whole = act(CUBE, path!(Transform.translation), to(whole));
+    live.cue_at(s(3), whole.play(s(1)));
+
+    live.advance(s(4));
+    live.apply(&mut playhead, &mut world);
+    assert!(live.is_moving(), "`y` is still to come");
+    live.forget_all_but(s(0));
+    let here = world.subjects[&CUBE].translation;
+    assert_eq!(here, vec3(9.0, 9.0, 9.0));
+    assert_eq!(live.timeline().clips().len(), 1);
+
+    live.interrupt();
+    assert!(!live.is_moving());
+    live.release(&world);
+    assert!(live.timeline().is_empty());
+}

@@ -14,7 +14,7 @@ use crate::ThreadSafe;
 use crate::blocks::{Blocks, Merge};
 use crate::clip::{Clip, ClipId};
 use crate::lane::{
-    Changed, CopyField, Key, Lane, Placed, Write, is_aliasing,
+    Alias, Changed, CopyField, Key, Lane, Placed, Write, is_aliasing,
 };
 use crate::playhead::{Moment, Seen, Still};
 use crate::subject::SubjectId;
@@ -308,10 +308,17 @@ impl<I, S: Clone + ThreadSafe> Subject<I, S> {
             let path = |nr: usize| fields[nr].field.field_path();
             let mut aliases = Vec::new();
             for (other, lane) in self.lanes.iter_mut().enumerate() {
-                if is_aliasing(path(lane.field as usize), path(field))
-                {
-                    lane.aliases.push(nr);
-                    aliases.push(other);
+                let (own, others) =
+                    (path(field), path(lane.field as usize));
+                if is_aliasing(own, others) {
+                    lane.aliases.push(Alias {
+                        lane: nr as u32,
+                        is_whole: own.len() < others.len(),
+                    });
+                    aliases.push(Alias {
+                        lane: other as u32,
+                        is_whole: others.len() < own.len(),
+                    });
                     self.is_overlapping = true;
                 }
             }
@@ -359,15 +366,34 @@ impl<I, S: Clone + ThreadSafe> Subject<I, S> {
                 continue;
             };
             let next = lane.clips.get(1).map(Placed::start);
+            let covered =
+                |by: &Placed<S>| self.covered_from(lane, by);
             times = times.merge(Times {
-                rests: last.end(),
+                rests: last.end().min(covered(last)),
                 ends: last.clip().end_of_one_round(),
                 forgets: first
                     .end()
-                    .min(next.unwrap_or(Duration::MAX)),
+                    .min(next.unwrap_or(Duration::MAX))
+                    .min(covered(first)),
             });
         }
         times
+    }
+
+    /// When all of the field that a clip has is taken over from it on
+    /// another lane.
+    fn covered_from(
+        &self,
+        lane: &Lane<S>,
+        by: &Placed<S>,
+    ) -> Duration {
+        let wholes = lane.aliases.iter().filter(|a| a.is_whole);
+        let next = wholes.filter_map(|alias| {
+            let clips = &self.lanes[alias.lane as usize].clips;
+            let nr = clips.partition_point(|p| p.key() < by.key());
+            clips.get(nr).map(Placed::start)
+        });
+        next.min().unwrap_or(Duration::MAX)
     }
 
     /// Works out the values of every clip that a change can have an
@@ -448,7 +474,7 @@ impl<I, S: Clone + ThreadSafe> Subject<I, S> {
     fn next_to_dirty(&self) -> Option<(usize, Duration)> {
         self.lanes.iter().find_map(|lane| {
             let from = lane.dirty_from?;
-            lane.aliases.iter().find_map(|&other| {
+            lane.aliases().find_map(|other| {
                 self.lanes[other]
                     .dirty_from
                     .is_none_or(|dirty| dirty > from)
@@ -475,7 +501,7 @@ impl<I, S: Clone + ThreadSafe> Subject<I, S> {
         if own.aliases.is_empty() {
             return;
         }
-        for &nr in &own.aliases {
+        for nr in own.aliases() {
             let clips = &self.lanes[nr].clips;
             let count =
                 clips.partition_point(|placed| placed.key() < key);
@@ -488,7 +514,7 @@ impl<I, S: Clone + ThreadSafe> Subject<I, S> {
 
     /// Goes back from what a clip takes over from at `start` to what
     /// has moved until then: a clip that starts then as well has not,
-    /// unless it is done at once.
+    /// unless it is done at once. Without what is not seen.
     fn last_to_move(
         &self,
         start: Duration,
@@ -505,6 +531,21 @@ impl<I, S: Clone + ThreadSafe> Subject<I, S> {
             })
         });
         earlier.sort_unstable();
+        let mut nr = 0;
+        while let Some((&(_, lane, _), later)) =
+            earlier[nr..].split_first()
+        {
+            let aliases = &self.lanes[lane].aliases;
+            let is_covered = later.iter().any(|(_, other, _)| {
+                let is_it = |a: &Alias| a.lane as usize == *other;
+                aliases.iter().any(|a| a.is_whole && is_it(a))
+            });
+            if is_covered {
+                earlier.remove(nr);
+            } else {
+                nr += 1;
+            }
+        }
     }
 
     /// Adds the lanes that share a part of their field with one in
@@ -515,7 +556,7 @@ impl<I, S: Clone + ThreadSafe> Subject<I, S> {
     fn add_aliases(&self, to: Moment, writes: &mut Vec<Write>) {
         let mut next = 0;
         while let Some(&Write { lane, .. }) = writes.get(next) {
-            for &nr in &self.lanes[lane].aliases {
+            for nr in self.lanes[lane].aliases() {
                 let clip = self.lanes[nr].nr_at(to);
                 if clip.is_some()
                     && writes.iter().all(|write| write.lane != nr)
@@ -538,9 +579,6 @@ impl<I, S: Clone + ThreadSafe> Subject<I, S> {
         todo: &mut Todo,
         forgotten: &mut Vec<ClipId>,
     ) {
-        let Some(baseline) = &mut self.baseline else {
-            return;
-        };
         let Todo { clips, earlier } = todo;
         clips.clear();
         // What starts at `at` can still be taken over then, at the
@@ -552,16 +590,19 @@ impl<I, S: Clone + ThreadSafe> Subject<I, S> {
         }
         clips.sort_unstable();
         // One at rest stays as long as it is over a part of one that
-        // stays.
+        // stays, and none stays that is not seen.
         let kept = earlier;
         kept.clear();
         for &(key, nr, last) in &*clips {
             let lane = &self.lanes[nr];
-            let is_over = |&(_, other, _): &(Key, usize, usize)| {
-                lane.aliases.contains(&other)
+            let placed = &lane.clips[last];
+            if self.covered_from(lane, placed) < at {
+                continue;
+            }
+            let is_kept = |lane| {
+                kept.iter().any(|(_, other, _)| *other == lane)
             };
-            if lane.clips[last].end() > at || kept.iter().any(is_over)
-            {
+            if placed.end() > at || lane.aliases().any(is_kept) {
                 kept.push((key, nr, last));
             }
         }
@@ -579,10 +620,13 @@ impl<I, S: Clone + ThreadSafe> Subject<I, S> {
             })
         });
         clips.sort_unstable();
+        let is_baked = self.baseline.is_some();
         for &(_, nr, last) in &*clips {
             let lane = &mut self.lanes[nr];
             let placed = &lane.clips[last];
-            placed.write(at, baseline);
+            if let Some(baseline) = &mut self.baseline {
+                placed.write(at, baseline);
+            }
             let rests = placed.rests_from().min(Moment::after(at));
             lane.forgotten = Still::count(rests).unwrap_or(0);
             forgotten.extend(
@@ -591,9 +635,11 @@ impl<I, S: Clone + ThreadSafe> Subject<I, S> {
         }
         for &(_, nr, _) in &*kept {
             let lane = &mut self.lanes[nr];
-            lane.is_settled |= clips.iter().any(|(_, other, _)| {
-                *other == nr || lane.aliases.contains(other)
-            });
+            let is_lost = |lane| {
+                clips.iter().any(|(_, other, _)| *other == lane)
+            };
+            lane.is_settled |= is_baked
+                && (is_lost(nr) || lane.aliases().any(is_lost));
         }
     }
 }
@@ -864,7 +910,10 @@ where
                 let Some(subject) = &mut self.subjects[nr] else {
                     return Times::NOTHING;
                 };
-                subject.forget_before(at, &mut todo, forgotten);
+                // Who is still missing starts with all of it.
+                if subject.baseline.is_some() {
+                    subject.forget_before(at, &mut todo, forgotten);
+                }
                 subject.times()
             },
         );
@@ -877,20 +926,27 @@ where
         released: &mut Vec<ClipId>,
     ) {
         Store::<W>::forget_before(self, at, released);
+        let mut todo = Todo::default();
         for nr in 0..self.subjects.len() {
             let Some(subject) = &mut self.subjects[nr] else {
                 continue;
             };
-            if subject.baseline.is_none() {
-                continue;
+            let is_captured = subject.baseline.is_some();
+            if !is_captured {
+                // It can still come, for what goes on by then.
+                subject.forget_before(at, &mut todo, released);
+                self.times.set(nr, subject.times());
             }
             let mut lanes = subject.lanes.iter();
             let is_done = lanes.all(|lane| lane.clips.is_empty());
-            if is_done
-                || world.get_source(subject.id.clone()).is_none()
-            {
+            let is_gone = is_captured
+                && world.get_source(subject.id.clone()).is_none();
+            if is_done || is_gone {
                 let id = subject.id.clone();
                 released.extend(self.remove_subject(&id));
+                continue;
+            }
+            if !is_captured {
                 continue;
             }
             subject.is_released = true;
@@ -911,18 +967,16 @@ where
         if self.dirty.is_empty() {
             return self.times.all().ends;
         }
-        self.lanes()
-            .filter_map(|lane| lane.clips.last())
-            .map(|placed| placed.clip().end_of_one_round())
-            .max()
-            .unwrap_or_default()
+        let subjects = self.subjects.iter().flatten();
+        let ends = subjects.map(|subject| subject.times().ends);
+        ends.max().unwrap_or_default()
     }
 
     fn is_at_rest_from(&self, at: Duration) -> bool {
         if self.dirty.is_empty() {
             return self.times.all().rests <= at;
         }
-        let mut last = self.lanes().filter_map(|l| l.clips.last());
-        last.all(|placed| placed.end() <= at)
+        let mut subjects = self.subjects.iter().flatten();
+        subjects.all(|subject| subject.times().rests <= at)
     }
 }
