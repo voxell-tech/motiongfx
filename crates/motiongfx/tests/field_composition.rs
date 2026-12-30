@@ -110,6 +110,71 @@ fn a_clip_knows_when_all_of_its_field_is_taken_over() {
     assert_eq!(taken_over_at(vec![xyz(0, 2), x(0, 1)]), [None, None]);
 }
 
+/// However long it goes on: the field is free once the whole is done.
+#[test]
+fn a_part_is_not_written_while_the_whole_has_it() {
+    let x = act(CUBE, path!(Transform.translation.x), to(1.0));
+    let there = vec3(9.0, 9.0, 9.0);
+    // It ends while something else of the cube moves.
+    let scale = act(CUBE, path!(Transform.scale), to(5.0));
+    let clips = [
+        only_x(1.0, 5),
+        delay(s(2), whole(there, 1)),
+        scale.play(s(9)),
+    ];
+    let mut timeline = Timeline::from(clips.ord_all());
+    let mut world = world_starting_at(Vec3::default());
+    let mut playhead = Playhead::new();
+    timeline.apply(playhead.seek(s(4)), &mut world);
+    let elsewhere = vec3(7.0, 7.0, 7.0);
+    world.subjects.get_mut(&CUBE).unwrap().translation = elsewhere;
+    timeline.apply(playhead.seek(s(6)), &mut world);
+    assert_eq!(world.subjects[&CUBE].translation, elsewhere);
+
+    let x = x.with_repeat(Repeat::forever()).play(s(1));
+    let clips = [x, delay(s(2), whole(there, 1))];
+    let mut timeline = Timeline::from(clips.ord_all());
+    let mut world = world_starting_at(Vec3::default());
+    let mut playhead = Playhead::new();
+    let mut show = |world: &mut World, at: Duration| {
+        cube_at(&mut timeline, &mut playhead, world, at)
+    };
+    assert_eq!(show(&mut world, s(4)), there);
+
+    let cube = world.subjects.get_mut(&CUBE).unwrap();
+    cube.translation = elsewhere;
+    world.writes = 0;
+    assert_eq!(show(&mut world, ms(5500)), elsewhere);
+    assert_eq!(world.writes, 0);
+
+    // It has the field again where the whole has not started.
+    assert_eq!(show(&mut world, ms(500)), vec3(0.5, 0.0, 0.0));
+    assert_eq!(show(&mut world, ms(1500)), vec3(0.5, 0.0, 0.0));
+    assert_eq!(show(&mut world, s(4)), there);
+}
+
+/// However late one looks.
+#[test]
+fn a_part_that_comes_after_the_whole_is_written_for_good() {
+    let clips = || [whole(vec3(5.0, 5.0, 5.0), 2), only_x(9.0, 2)];
+    let shown =
+        [&[Duration::MAX][..], &[s(1), Duration::MAX]].map(|times| {
+            let mut timeline = Timeline::from(clips().ord_chain());
+            let mut world = world_starting_at(Vec3::default());
+            let mut playhead = Playhead::new();
+            let shown = times.iter().map(|time| {
+                cube_at(
+                    &mut timeline,
+                    &mut playhead,
+                    &mut world,
+                    *time,
+                )
+            });
+            shown.last().unwrap()
+        });
+    assert_eq!(shown, [vec3(9.0, 5.0, 5.0); 2]);
+}
+
 /// The rest of the whole goes on.
 #[test]
 fn a_clip_is_not_taken_over_by_one_on_a_part_of_its_field() {
