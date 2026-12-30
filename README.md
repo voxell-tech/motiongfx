@@ -78,10 +78,10 @@ cargo bench -p motiongfx -- --help            # JSON, and more
 cargo bench -p benchmark                      # scenes, and frames of a Bevy app
 ```
 
-It takes about a minute, two for a comparison, and the other version
-is built the first time. Both are run in turn, and compared by what
-the computer cannot disturb: instructions, allocations and bytes stay
-the same however busy it is. Cycles are compared as well, as only they
+It takes about a minute, and a few for a comparison, as the other
+version is built first. Both are run in turn, and compared by what the
+computer cannot disturb: instructions, allocations and bytes stay the
+same however busy it is. Cycles are compared as well, as only they
 have the time that memory takes, but only a large difference counts.
 It fails if anything became worse. On Linux the counters need
 `kernel.perf_event_paranoid` at 2 or less.
