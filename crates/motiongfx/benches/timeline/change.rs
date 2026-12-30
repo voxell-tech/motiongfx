@@ -126,10 +126,19 @@ pub fn cases() -> Vec<Case> {
             cases.push(Case::new(
                 format!("{name}/{of}"),
                 (1, "frame"),
-                move || live(fields, cues, is_going_back),
+                move || live(fields, fields, cues, is_going_back),
             ));
         }
     }
+    // A crowd that has moved once, and few of them since.
+    for crowd in [10_000, 100_000] {
+        cases.push(Case::new(
+            format!("a live frame, after a crowd/10 of {crowd}"),
+            (1, "frame"),
+            move || live(crowd, 100, 10, false),
+        ));
+    }
+
     // Each swings until something moves all of it to where it stays.
     let fields = 1_000;
     cases.push(Case::new(
@@ -167,14 +176,22 @@ fn mix(a: &Point, b: &Point, t: f32) -> Point {
     }
 }
 
+/// All of `crowd` move once, and then `fields` of them again and again.
 fn live(
+    crowd: usize,
     fields: usize,
     cues: usize,
     is_going_back: bool,
 ) -> impl FnMut() {
-    let mut world: Points = World(vec![Point::default(); fields]);
+    let mut world: Points = World(vec![Point::default(); crowd]);
     let mut live = LiveTimeline::<Points>::new();
     let mut playhead = Playhead::new();
+    if crowd > fields {
+        for id in 0..crowd as u32 {
+            live.cue(to_x(id, 1.0).play(s(1)));
+        }
+        live.apply(&mut playhead, &mut world);
+    }
     let mut nr = 0;
     let mut frame = move || {
         for _ in 0..cues {

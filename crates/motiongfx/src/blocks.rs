@@ -75,6 +75,36 @@ impl<T: Merge> Blocks<T> {
         blocks.fold(T::NOTHING, |all, block| all.merge(*block))
     }
 
+    /// `nr`, unless a block starts there that is passed over: then the
+    /// start of the next one that is not.
+    pub fn pass_over(
+        &self,
+        nr: usize,
+        is_passed: impl Fn(T) -> bool,
+    ) -> usize {
+        match nr.is_multiple_of(SIZE) {
+            true => self.next_block(nr / SIZE, is_passed) * SIZE,
+            false => nr,
+        }
+    }
+
+    /// The first block from `block` on that is not passed over, or the
+    /// one after the last. Not inlined, as it is quicker with nothing
+    /// else to keep in mind: most of them are passed over.
+    #[inline(never)]
+    fn next_block(
+        &self,
+        mut block: usize,
+        is_passed: impl Fn(T) -> bool,
+    ) -> usize {
+        while let Some(all) = self.all.get(block * (SIZE + 1))
+            && is_passed(*all)
+        {
+            block += 1;
+        }
+        block
+    }
+
     /// Calls `renew` for those that are not passed over, which returns
     /// what they are then. One that `is_passed` together with others
     /// is so by itself.
@@ -83,12 +113,15 @@ impl<T: Merge> Blocks<T> {
         is_passed: impl Fn(T) -> bool,
         mut renew: impl FnMut(usize) -> T,
     ) {
-        let blocks = self.all.chunks_mut(SIZE + 1);
-        for (nr, block) in blocks.enumerate() {
-            let [all, each @ ..] = block else { continue };
-            if is_passed(*all) {
-                continue;
-            }
+        let mut nr = 0;
+        loop {
+            nr = self.next_block(nr, &is_passed);
+            let first = nr * (SIZE + 1);
+            let end = self.all.len().min(first + SIZE + 1);
+            let Some([all, each @ ..]) = self.all.get_mut(first..end)
+            else {
+                break;
+            };
             *all = T::NOTHING;
             for (at, one) in each.iter_mut().enumerate() {
                 if !is_passed(*one) {
@@ -96,6 +129,7 @@ impl<T: Merge> Blocks<T> {
                 }
                 *all = all.merge(*one);
             }
+            nr += 1;
         }
     }
 }
@@ -142,5 +176,26 @@ mod tests {
         assert_eq!(blocks.all(), 189);
         blocks.fill(65, 7);
         assert_eq!((blocks.len(), blocks.all()), (65, 7));
+    }
+
+    #[test]
+    fn whole_blocks_are_passed_over() {
+        let mut blocks = Blocks::default();
+        for nr in 0..450 {
+            blocks.push(u32::from([5, 63, 300].contains(&nr)));
+        }
+        let pass_over = |nr| blocks.pass_over(nr, |one| one == 0);
+        for (from, to) in [
+            (0, 0),
+            (1, 1),
+            (63, 63),
+            (64, 256),
+            (65, 65),
+            (320, 512),
+        ] {
+            assert_eq!(pass_over(from), to);
+        }
+        let none = Blocks::<u32>::default();
+        assert_eq!(none.pass_over(0, |one| one == 0), 0);
     }
 }

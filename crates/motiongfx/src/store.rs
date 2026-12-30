@@ -52,6 +52,20 @@ struct Times {
     forgets: Duration,
 }
 
+impl Times {
+    /// Of a subject without a clip.
+    const AT_REST: Self = Self {
+        forgets: Duration::MAX
+            .saturating_sub(Duration::from_nanos(1)),
+        ..Self::NOTHING
+    };
+
+    /// Whether there is no subject in a place, or in none of several.
+    fn is_nothing(self) -> bool {
+        self.forgets == Duration::MAX
+    }
+}
+
 impl Merge for Times {
     const NOTHING: Self = Self {
         rests: Duration::ZERO,
@@ -404,7 +418,7 @@ impl<I, S: Clone + ThreadSafe> Subject<I, S> {
     }
 
     fn times(&self) -> Times {
-        let mut times = Times::NOTHING;
+        let mut times = Times::AT_REST;
         for lane in &self.lanes {
             let ([first, ..], [.., last]) =
                 (&lane.clips[..], &lane.clips[..])
@@ -1034,8 +1048,14 @@ where
     ) -> bool {
         Store::<W>::forget_before(self, at, released);
         let mut todo = Todo::default();
-        for nr in 0..self.subjects.len() {
-            let Some(subject) = &mut self.subjects[nr] else {
+        let mut next = 0;
+        loop {
+            let nr = self.times.pass_over(next, Times::is_nothing);
+            next = nr + 1;
+            let Some(subject) = self.subjects.get_mut(nr) else {
+                break;
+            };
+            let Some(subject) = subject else {
                 continue;
             };
             let is_captured = subject.baseline.is_some();
