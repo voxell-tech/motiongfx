@@ -16,6 +16,11 @@ use crate::time::nanos;
 )]
 pub struct ClipId(pub(crate) u64);
 
+/// How often the lead of a curve fits into its duration. As often as
+/// can be with a share below 1: the nearer the lead, the faster a
+/// rotation can turn and still be less than half a turn from it.
+const LEADS: u32 = 6;
+
 /// How a clip goes from its first value to its last.
 #[derive(Clone, Copy, Debug)]
 pub enum Motion {
@@ -51,7 +56,7 @@ impl Motion {
                 const H: f32 = 1.0 / 1024.0;
                 let speed = (ease(2.0 * H) - ease(H)) / H;
                 (!duration.is_zero() && speed.abs() < 0.1)
-                    .then_some(*duration)
+                    .then_some(*duration / LEADS)
             }
             Self::Spring(spring) => {
                 Some(Duration::from_secs_f32(spring.lead_secs()))
@@ -73,7 +78,7 @@ impl Motion {
                 // the clip ends or how fast it is there.
                 let left = 1.0 - progress;
                 let lead = if has_lead {
-                    progress * left * left
+                    LEADS as f32 * progress * left * left
                 } else {
                     0.0
                 };

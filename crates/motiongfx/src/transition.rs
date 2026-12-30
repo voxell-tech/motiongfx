@@ -124,9 +124,14 @@ impl<T: Clone> Transition<T> {
         } else if phase.progress == 0.0 && is_there(0.0) {
             from.clone()
         } else if let Some(lead) = lead {
-            // The share of three points, as two steps between two.
-            let near = interp(from, to, to_last / (1.0 - to_lead));
-            interp(&near, lead, to_lead)
+            // Where it is without that speed, and from there as far as
+            // the lead is from the first value: a parallelogram, by its
+            // center. Never a long way between two values, as there are
+            // two ways round to a rotation.
+            let still = interp(from, to, to_last);
+            let center = interp(lead, &still, 0.5);
+            let moved = interp(from, &center, 2.0);
+            interp(&still, &moved, to_lead)
         } else {
             interp(from, to, to_last)
         }
