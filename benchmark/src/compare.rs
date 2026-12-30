@@ -14,8 +14,9 @@ const HELP: &str = "\
 cargo bench -p PACKAGE -- [CASE]... [OPTIONS]
 
 CASE             only cases with this in their name
---against WHAT   compares with a commit or branch, with the release
-                 0.5, or with a program that was built before
+--against WHAT   compares with a commit or branch that has this
+                 benchmark too, with the release 0.5, or with a
+                 program that was built before
 --features LIST  what to build that with, separated by commas
 --rounds NR      how often each is run (5)
 --json           for a program to read
@@ -492,7 +493,8 @@ impl Benchmark {
         let messages = output(
             Command::new(env!("CARGO"))
                 .args(["bench", "--no-run", "--bench", self.name])
-                .args(["--message-format", "json", "--quiet"])
+                .args(["--message-format", "json-render-diagnostics"])
+                .arg("--quiet")
                 .args(["--features", features])
                 .arg("--manifest-path")
                 .arg(package.join("Cargo.toml"))
