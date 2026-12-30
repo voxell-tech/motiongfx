@@ -297,6 +297,19 @@ fn a_subject_can_come_later_and_go_again() {
 }
 
 #[test]
+fn a_timeline_lasts_as_long_without_a_subject() {
+    let mut world = world_starting_at(Vec3::default());
+    world.subjects.remove(&BALL);
+    let mut timeline = Timeline::<World>::new();
+    let up = act(BALL, path!(Transform.scale), by(1.0)).play(s(1));
+    let ids = timeline.insert(s(0), up);
+    timeline.move_to(ids[0], s(5));
+    assert_eq!(timeline.duration(), s(6));
+    timeline.apply(&mut Playhead::new(), &mut world);
+    assert_eq!(timeline.duration(), s(6));
+}
+
+#[test]
 fn a_clip_can_repeat_until_another_takes_over() {
     let scale = |repeat| {
         act(CUBE, path!(Transform.scale), to(3.0))

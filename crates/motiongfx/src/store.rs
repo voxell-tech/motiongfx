@@ -560,15 +560,16 @@ where
             let Some(subject) = &mut self.subjects[at] else {
                 continue;
             };
+            let mut lanes = subject.lanes.iter();
+            if !lanes.any(|lane| lane.dirty_from.is_some()) {
+                continue;
+            }
             // Without a baseline it is dirty again once it has one.
-            if subject.baseline.is_some()
-                && subject
-                    .lanes
-                    .iter()
-                    .any(|l| l.dirty_from.is_some())
-            {
+            if subject.baseline.is_some() {
                 subject.bake(revision);
                 self.spans[at] = subject.span(revision);
+            } else {
+                self.spans[at].ends = subject.span(revision).ends;
             }
         }
     }
