@@ -26,7 +26,7 @@ not on it starts as what it is in the world.
 
 `nodes` is every part of the animation by its id. An id is any text and
 stays the same for as long as the node is there. All times are in
-seconds.
+seconds. `null` is the same as leaving something out.
 
 ## Every node
 

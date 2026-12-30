@@ -19,10 +19,11 @@ write it, change it together while it plays, and it is played by
 - **Made to be changed by several at once.** A scene is a map of small
   values with no list in it, so changes to different things never get
   in each other's way, whatever keeps the copies together.
-- **Always plays.** What comes of two changes can make no sense, such
-  as a group inside itself. Then the rest plays, and
-  [`Layout::problems`] says what does not and why. Nothing that is in
-  the file is ever lost.
+- **Always plays.** Any JSON object is a scene. What comes of two
+  changes can make no sense, such as a group inside itself, and so can
+  what somebody writes. Then the rest plays, and
+  [`SceneTimeline::problems`] says what does not and why. Nothing that
+  is in the file is lost: it is written back as it was.
 - **Plays on.** A [`SceneTimeline`] takes up a change where it is, and
   touches only the clips that are different.
 - **Made of others.** A scene can play other scenes, on whatever they
@@ -129,9 +130,9 @@ check its work without looking at a picture:
    0.93 -   1.43    pause `x7wk3m9q` "the logo goes here"
 ```
 
-[`Layout::problems`]: layout::Layout::problems
 [`Layout::outline`]: layout::Layout::outline
 [`SceneTimeline`]: timeline::SceneTimeline
+[`SceneTimeline::problems`]: timeline::SceneTimeline::problems
 [`SceneTimeline::value_at`]: timeline::SceneTimeline::value_at
 [`SubjectName`]: names::SubjectName
 [`Scene::apply`]: scene::Scene::apply

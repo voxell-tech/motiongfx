@@ -146,6 +146,78 @@ fn a_mistake_in_a_motion_is_named_and_kept() {
     }
 }
 
+/// One mistake is no reason to refuse the rest.
+#[test]
+fn any_object_is_a_scene() {
+    let wait = json!({ "kind": "pause", "secs": 1.0 });
+    for (json, expected) in [
+        (json!({}), None),
+        (
+            json!({ "title": "Intro", "nodes": { "wait": wait } }),
+            Some("a scene has no `title`: there are nodes, stage"),
+        ),
+        (
+            json!({ "node": { "wait": wait } }),
+            Some("a scene has no `node`: did you mean `nodes`?"),
+        ),
+        (
+            json!({ "nodes": [wait] }),
+            Some("`nodes` has to be an object, and is [{\"kind\""),
+        ),
+        (
+            json!({ "nodes": { "wait": wait, "five": 5 } }),
+            Some("`five`: it has to be an object, and is 5"),
+        ),
+        (
+            json!({ "stage": 5, "nodes": { "wait": wait } }),
+            Some("`stage` has to be an object, and is 5"),
+        ),
+        (
+            json!({ "stage": { "logo": 5, "title": { "text": "" } } }),
+            Some("logo has to be an object of fields, and is 5"),
+        ),
+    ] {
+        let scene = scene(json.clone());
+        let timeline =
+            SceneTimeline::<World>::new(&scene, &registry());
+        let problems = timeline.problems();
+        assert_eq!(problems.len(), usize::from(expected.is_some()));
+        if let Some(expected) = expected {
+            let said = problems[0].to_string();
+            assert!(said.contains(expected), "{said}");
+        }
+        let is_there = json["nodes"]["wait"].is_object();
+        let secs = timeline.layout().duration.as_secs();
+        assert_eq!(secs, u64::from(is_there));
+        // All of it is written back, beside what is empty.
+        let mut kept = serde_json::to_value(&scene).unwrap();
+        let kept = kept.as_object_mut().unwrap();
+        kept.retain(|_, value| *value != json!({}));
+        assert_eq!(Value::from(kept.clone()), json);
+    }
+}
+
+#[test]
+fn null_is_the_same_as_nothing() {
+    let with = scene(json!({
+        "title": null,
+        "stage": { "title": null, "logo": { "text": null } },
+        "nodes": {
+            "gone": null,
+            "wait": { "kind": "pause", "secs": 1, "delay": null,
+                "name": null, "note": null }
+        }
+    }));
+    let without = scene(json!({
+        "nodes": { "wait": { "kind": "pause", "secs": 1 } }
+    }));
+    assert_eq!(with, without);
+    assert_eq!(
+        scene(json!({ "stage": null, "nodes": null })),
+        Scene::default()
+    );
+}
+
 /// Whatever is in the file, all of it is still there when it is
 /// written again, and what is right plays.
 #[test]

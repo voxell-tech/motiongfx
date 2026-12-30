@@ -2,7 +2,6 @@
 //! scene changes.
 
 use alloc::string::String;
-use alloc::vec::Vec;
 use core::time::Duration;
 
 use hashbrown::HashMap;
@@ -107,7 +106,7 @@ impl<W: 'static> SceneTimeline<W> {
         let nodes;
         (self.layout, nodes) =
             Layout::with_nodes(scene, &registry.motions);
-        let mut problems = Vec::new();
+        let mut problems = scene.problems();
         let mut order = 0;
         for (subject, fields) in &scene.stage {
             for (field, value) in fields {

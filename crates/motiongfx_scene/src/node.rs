@@ -199,7 +199,9 @@ macro_rules! properties {
         impl From<Map<String, Value>> for Node {
             fn from(mut map: Map<String, Value>) -> Self {
                 let mut node = Self::default();
-                $(if let Some(value) = map.remove($name) {
+                $(if let Some(value) = map.remove($name)
+                    && !value.is_null()
+                {
                     match Deserialize::deserialize(&value) {
                         Ok(value) => node.$field = value,
                         Err(_) => {
@@ -207,6 +209,7 @@ macro_rules! properties {
                         }
                     }
                 })*
+                map.retain(|_, value| !value.is_null());
                 node.rest = map;
                 node
             }

@@ -3,14 +3,17 @@
 use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::borrow::Borrow;
 
 use hashbrown::HashMap;
-use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde::ser::SerializeMap;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde_json::{Map, Value};
 
 use crate::branch::Branch;
+use crate::layout::Problem;
 use crate::names::{NodeId, SubjectName};
-use crate::node::Node;
+use crate::node::{Node, closest};
 
 /// An animation as data: every part of it has a place of its own, so
 /// that people and agents can work on it at the same time.
@@ -18,19 +21,200 @@ use crate::node::Node;
 /// Both halves are maps from names to values, with no list anywhere.
 /// Two copies that were changed apart are merged by taking, for every
 /// single value, the one that was set last.
-#[derive(
-    Clone, Debug, Default, PartialEq, Serialize, Deserialize,
-)]
+///
+/// Reading any JSON object as a scene works: what is wrong in it is
+/// in [`Self::rest`]. A `null` is the same as nothing.
+#[derive(Clone, Debug, Default, PartialEq)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
-#[serde(default)]
+#[cfg_attr(
+    feature = "schemars",
+    schemars(default, deny_unknown_fields)
+)]
 pub struct Scene {
     /// What fields are before anything moves them. Those that are not
     /// here are what the world has.
     pub stage: BTreeMap<SubjectName, BTreeMap<String, Value>>,
     pub nodes: BTreeMap<NodeId, Node>,
+    /// What is in the file and is none of the above, in the place it
+    /// has there: a node that is no object is in the `nodes` of this.
+    /// It is written back where the scene has nothing else.
+    #[cfg_attr(feature = "schemars", schemars(skip))]
+    pub rest: Map<String, Value>,
+}
+
+impl From<Map<String, Value>> for Scene {
+    fn from(mut map: Map<String, Value>) -> Self {
+        let mut rest = Map::new();
+        let stage = objects("stage", &mut map, &mut rest)
+            .map(|(subject, fields)| {
+                let fields =
+                    fields.into_iter().filter(|(_, v)| !v.is_null());
+                (subject.into(), fields.collect::<BTreeMap<_, _>>())
+            })
+            .filter(|(_, fields)| !fields.is_empty())
+            .collect();
+        let nodes = objects("nodes", &mut map, &mut rest)
+            .map(|(id, node)| (id.into(), node.into()))
+            .collect();
+        rest.extend(map.into_iter().filter(|(_, v)| !v.is_null()));
+        Self { stage, nodes, rest }
+    }
+}
+
+/// The objects in the object `name` of `map`. What is none goes to
+/// `rest`.
+fn objects(
+    name: &str,
+    map: &mut Map<String, Value>,
+    rest: &mut Map<String, Value>,
+) -> impl Iterator<Item = (String, Map<String, Value>)> {
+    let mut objects = Vec::new();
+    match map.remove(name) {
+        None | Some(Value::Null) => {}
+        Some(Value::Object(all)) => {
+            objects.reserve(all.len());
+            let mut others = Map::new();
+            for (name, value) in all {
+                match value {
+                    Value::Null => {}
+                    Value::Object(object) => {
+                        objects.push((name, object));
+                    }
+                    other => {
+                        others.insert(name, other);
+                    }
+                }
+            }
+            if !others.is_empty() {
+                rest.insert(name.into(), others.into());
+            }
+        }
+        Some(other) => {
+            rest.insert(name.into(), other);
+        }
+    }
+    objects.into_iter()
+}
+
+impl<'de> Deserialize<'de> for Scene {
+    fn deserialize<D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Self, D::Error> {
+        Map::deserialize(deserializer).map(Self::from)
+    }
+}
+
+impl Serialize for Scene {
+    fn serialize<S: Serializer>(
+        &self,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        let rest = |name: &str| self.rest.get(name);
+        let others = self
+            .rest
+            .iter()
+            .filter(|(name, _)| !PARTS.contains(&&***name));
+        let mut map = serializer.serialize_map(None)?;
+        for (name, value) in others {
+            map.serialize_entry(name, value)?;
+        }
+        let stage = WithRest(&self.stage, rest("stage"));
+        map.serialize_entry("stage", &stage)?;
+        let nodes = WithRest(&self.nodes, rest("nodes"));
+        map.serialize_entry("nodes", &nodes)?;
+        map.end()
+    }
+}
+
+/// What a scene has.
+const PARTS: [&str; 2] = ["nodes", "stage"];
+
+/// A part of a scene with what is wrong in it.
+struct WithRest<'a, K, V>(&'a BTreeMap<K, V>, Option<&'a Value>);
+
+impl<K, V> Serialize for WithRest<'_, K, V>
+where
+    K: Serialize + Ord + Borrow<str>,
+    V: Serialize,
+{
+    fn serialize<S: Serializer>(
+        &self,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        let Self(all, rest) = self;
+        let others = match rest {
+            Some(Value::Object(others)) => Some(others),
+            Some(rest) if all.is_empty() => {
+                return rest.serialize(serializer);
+            }
+            _ => None,
+        };
+        let others = others.into_iter().flatten();
+        let mut map = serializer.serialize_map(None)?;
+        for (name, value) in *all {
+            map.serialize_entry(name, value)?;
+        }
+        for (name, value) in others {
+            if !all.contains_key(&**name) {
+                map.serialize_entry(name, value)?;
+            }
+        }
+        map.end()
+    }
 }
 
 impl Scene {
+    /// What is wrong in the file, besides what is wrong in a node.
+    pub(crate) fn problems(&self) -> Vec<Problem> {
+        let mut problems = Vec::new();
+        let mut report = |node: Option<NodeId>, what| {
+            problems.push(Problem { node, what });
+        };
+        for (name, value) in &self.rest {
+            let is_nodes = name == "nodes";
+            match value {
+                Value::Object(others) if is_nodes => {
+                    for (id, value) in others {
+                        let what = alloc::format!(
+                            "it has to be an object, and is {value}"
+                        );
+                        report(Some(id.as_str().into()), what);
+                    }
+                }
+                Value::Object(others) if name == "stage" => {
+                    for (subject, value) in others {
+                        let what = alloc::format!(
+                            "{subject} has to be an object of \
+                             fields, and is {value}"
+                        );
+                        report(None, what);
+                    }
+                }
+                _ if PARTS.contains(&&**name) => {
+                    let is_replaced = match is_nodes {
+                        true => !self.nodes.is_empty(),
+                        false => !self.stage.is_empty(),
+                    };
+                    if !is_replaced {
+                        let what = alloc::format!(
+                            "`{name}` has to be an object, and is \
+                             {value}"
+                        );
+                        report(None, what);
+                    }
+                }
+                _ => {
+                    let hint = closest(name, PARTS.into_iter());
+                    let what = alloc::format!(
+                        "a scene has no `{name}`{hint}"
+                    );
+                    report(None, what);
+                }
+            }
+        }
+        problems
+    }
+
     /// What is in a node, in order; what is in none, for `None`.
     pub fn children(&self, parent: Option<&NodeId>) -> Vec<&NodeId> {
         let mut children = self
