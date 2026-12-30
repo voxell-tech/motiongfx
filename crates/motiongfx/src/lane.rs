@@ -166,6 +166,11 @@ impl<S: 'static> Placed<S> {
         self.end
     }
 
+    /// The first moment at which it has its last value.
+    pub fn rests_from(&self) -> Moment {
+        Moment::after(self.start()).max(Moment::before(self.end))
+    }
+
     pub fn key(&self) -> Key {
         (self.clip.start, self.order, self.id)
     }
@@ -200,8 +205,9 @@ pub(crate) struct Changed {
     pub revision: u64,
     /// The revision before.
     pub previous: u64,
-    /// The first moment whose value may be another now.
-    pub from: Duration,
+    /// The first moment whose value may be another now, as a
+    /// [`Still::count`].
+    pub from: u64,
 }
 
 pub(crate) struct Lane<S> {
@@ -214,6 +220,9 @@ pub(crate) struct Lane<S> {
     /// Its clips from this moment on have to be baked.
     pub dirty_from: Option<Duration>,
     pub changed: Changed,
+    /// Who has seen it before this [`Still::count`] and not since has
+    /// something else in the field than what is left of what it was.
+    pub forgotten: u64,
 }
 
 impl<S: 'static> Lane<S> {
@@ -252,8 +261,7 @@ impl<S: 'static> Lane<S> {
             Some(placed) if at.time < placed.end() => {
                 return Still::NEVER;
             }
-            Some(placed) => Moment::after(placed.start())
-                .max(Moment::before(placed.end())),
+            Some(placed) => placed.rests_from(),
             None => Moment::before(Duration::ZERO),
         };
         let until = self.next_start(nr).map(Moment::after);
@@ -269,10 +277,16 @@ impl<S: 'static> Lane<S> {
         to: Moment,
     ) -> bool {
         let changed = self.changed;
-        let last = seen.at.time.max(to.time);
         if changed.revision > seen.revision
             && (seen.revision < changed.previous
-                || changed.from <= last)
+                || Still::count(seen.at.max(to))
+                    .is_none_or(|last| changed.from <= last))
+        {
+            return true;
+        }
+        if self.forgotten > 0
+            && Still::count(seen.at)
+                .is_some_and(|at| at < self.forgotten)
         {
             return true;
         }

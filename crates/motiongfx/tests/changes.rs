@@ -425,6 +425,37 @@ fn what_a_long_session_forgets_changes_nothing_later() {
     }
 }
 
+/// Someone who has not looked since a clip was forgotten that they
+/// saw moving.
+#[test]
+fn who_is_behind_sees_what_was_forgotten() {
+    let mut live = LiveTimeline::<World>::new();
+    live.cue(x_to(10.0)(eased(1000, ease::linear)));
+    let start = world_starting_at(Vec3::default());
+    let mut now = (start.clone(), Playhead::new());
+    let mut late = (start, Playhead::new());
+    live.apply(&mut now.1, &mut now.0);
+    live.timeline().sample(late.1.seek(ms(500)), &mut late.0);
+    assert_eq!(late.0.subjects[&CUBE].translation.x, 5.0);
+
+    live.advance(s(5));
+    live.apply(&mut now.1, &mut now.0);
+    assert_eq!(live.forget_all_but(s(1)).len(), 1);
+    live.apply(&mut now.1, &mut now.0);
+    live.timeline().sample(late.1.seek(s(5)), &mut late.0);
+    assert_eq!(late.0.subjects[&CUBE].translation.x, 10.0);
+
+    // Who has seen it is not told again: the field is free.
+    let writes = [now.0.writes, late.0.writes];
+    for world in [&mut now.0, &mut late.0] {
+        world.subjects.get_mut(&CUBE).unwrap().translation.x = 3.0;
+    }
+    live.advance(s(1));
+    live.apply(&mut now.1, &mut now.0);
+    live.timeline().sample(late.1.seek(s(6)), &mut late.0);
+    assert_eq!(writes, [now.0.writes, late.0.writes]);
+}
+
 /// A move from someone who dragged it before anything was planned for
 /// it: what they made of it is what it starts from.
 #[test]

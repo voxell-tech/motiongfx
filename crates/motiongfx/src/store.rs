@@ -312,6 +312,7 @@ impl<I, S: Clone + ThreadSafe> Subject<I, S> {
                 aliases,
                 dirty_from: None,
                 changed: Changed::default(),
+                forgotten: 0,
             });
             nr
         })
@@ -405,10 +406,11 @@ impl<I, S: Clone + ThreadSafe> Subject<I, S> {
         }
         for lane in &mut self.lanes {
             if let Some(from) = lane.dirty_from.take() {
+                let from = Still::count(Moment::before(from));
                 lane.changed = Changed {
                     revision,
                     previous: lane.changed.revision,
-                    from,
+                    from: from.unwrap_or(0),
                 };
             }
         }
@@ -537,6 +539,10 @@ impl<I, S: Clone + ThreadSafe> Subject<I, S> {
             let started =
                 lane.clips.partition_point(|p| p.start() <= at);
             let count = started.saturating_sub(usize::from(stays));
+            if !stays && let Some(last) = started.checked_sub(1) {
+                let rests = lane.clips[last].rests_from();
+                lane.forgotten = Still::count(rests).unwrap_or(0);
+            }
             forgotten.extend(
                 lane.clips.drain(..count).map(|placed| placed.id),
             );
