@@ -105,7 +105,10 @@ impl Motions {
                 }
             }
             Some(MotionSpec::Spring { response, damping }) => {
-                Motion::Spring(Spring::new(*response, *damping))
+                Motion::Spring(Spring::new(
+                    *response as f32,
+                    *damping as f32,
+                ))
             }
             Some(MotionSpec::Ease { secs, ease }) => {
                 let name =

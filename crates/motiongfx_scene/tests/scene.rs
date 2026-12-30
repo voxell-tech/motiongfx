@@ -246,6 +246,13 @@ fn what_makes_no_sense_is_named_and_kept() {
             "by": { "kind": "act", "subject": "logo",
                 "field": "text", "by": "!" },
             "field": { "kind": "chain", "to": 3 },
+            "zero": { "kind": "act", "subject": "logo",
+                "field": "opacity", "to": 1, "repeat": 0 },
+            "stiff": { "kind": "act", "subject": "logo",
+                "field": "opacity", "to": 1,
+                "motion": { "response": 0.0, "damping": 0.8 } },
+            "less": { "kind": "pause", "secs": -0.1 },
+            "back": { "kind": "flow", "every": -0.1 },
             "lost": { "kind": "pause", "in": "gone" },
             "under-lost": { "kind": "pause", "in": "lost" },
             "x": { "kind": "chain", "in": "y" },
@@ -267,6 +274,7 @@ fn what_makes_no_sense_is_named_and_kept() {
         .collect::<Vec<_>>();
     problems.sort();
     let expected = [
+        "`back`: `every` cannot be negative, and is -0.1",
         "`both`: it has a `to` and a `by`: only `to` is used",
         "`by`: text cannot change `by` something: say what it goes `to`",
         "`curve`: there is no curve `cubic.easeinout`: did you mean \
@@ -276,17 +284,21 @@ fn what_makes_no_sense_is_named_and_kept() {
          it: what is in this one is not played",
         "`kind`: `kind` has to be one of chain, all, any, flow, act, \
          pause, mark and scene, and is \"chian\"",
+        "`less`: `secs` cannot be negative, and is -0.1",
         "`lost`: it is in `gone`, which does not exist: it is not played",
         "`none`: it has no `kind`, which is one of chain, all, any, \
          flow, act, pause, mark and scene",
         "`spring`: the curve linear needs a time: \
          {\"secs\": 1, \"ease\": \"linear\"}",
+        "`stiff`: the `response` of a spring has to be more than 0, \
+         and its `damping` cannot be negative: they are 0 and 0.8",
         "`time`: `secs` has to be a number of seconds, and is \"long\"",
         "`typo`: there is no `durration`: there are ",
         "`value`: \"high\" is not a value of opacity: invalid type: \
          string \"high\", expected f32",
         "`x`: `x` is in `y` is in `x`: they are in each other and are \
          not played",
+        "`zero`: `repeat` has to be 1 or more, and is 0: it plays once",
         "stage: title: there is no field `opacty`: did you mean \
          `opacity`?",
     ];

@@ -92,7 +92,15 @@ pub enum MotionSpec {
     /// one the app has.
     Named(String),
     /// See [`Spring`](motiongfx::prelude::Spring).
-    Spring { response: f32, damping: f32 },
+    Spring {
+        #[cfg_attr(
+            feature = "schemars",
+            schemars(extend("exclusiveMinimum" = 0))
+        )]
+        response: f64,
+        #[cfg_attr(feature = "schemars", schemars(range(min = 0.0)))]
+        damping: f64,
+    },
     /// Along a curve, in a time of its own.
     Ease {
         secs: f64,
@@ -116,7 +124,10 @@ impl From<&str> for MotionSpec {
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[serde(untagged)]
 pub enum RepeatSpec {
-    Times(u32),
+    Times(
+        #[cfg_attr(feature = "schemars", schemars(range(min = 1)))]
+        u32,
+    ),
     Word(Forever),
 }
 
@@ -311,6 +322,18 @@ impl Node {
                 ));
             }
         }
+        let is_pause = kind == Kind::Pause;
+        let is_flow = kind == Kind::Flow;
+        for (name, is_used, secs) in [
+            ("secs", is_pause, self.secs),
+            ("every", is_flow, self.every),
+        ] {
+            if is_used && secs < 0.0 {
+                problems.push(alloc::format!(
+                    "`{name}` cannot be negative, and is {secs}"
+                ));
+            }
+        }
         if kind == Kind::Scene && self.scene.is_none() {
             problems.push("it has no `scene`".to_string());
         }
@@ -323,6 +346,23 @@ impl Node {
             );
         }
         if kind == Kind::Act {
+            if self.repeat == Some(RepeatSpec::Times(0)) {
+                problems.push(
+                    "`repeat` has to be 1 or more, and is 0: it \
+                     plays once"
+                        .to_string(),
+                );
+            }
+            if let Some(MotionSpec::Spring { response, damping }) =
+                &self.motion
+                && !(*response > 0.0 && *damping >= 0.0)
+            {
+                problems.push(alloc::format!(
+                    "the `response` of a spring has to be more than \
+                     0, and its `damping` cannot be negative: they \
+                     are {response} and {damping}"
+                ));
+            }
             if self.subject.is_none() {
                 problems.push("it has no `subject`".to_string());
             }
