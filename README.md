@@ -63,6 +63,29 @@ let mut timeline = Timeline::from(bounce);
 - [Moxie](https://github.com/voxell-tech/moxie): a visual editor for
   MotionGfx.
 
+## Performance
+
+What users do with timelines is measured in
+[`benches/timeline`](crates/motiongfx/benches/timeline), from the
+first frame to clips that change while they play.
+
+```sh
+cargo bench -p motiongfx                      # what everything costs
+cargo bench -p motiongfx -- "all move"        # only some of it
+cargo bench -p motiongfx -- --against main    # better or worse than a commit
+cargo bench -p motiongfx -- --against 0.5     # or than that release
+cargo bench -p motiongfx -- --help            # JSON, and more
+cargo bench -p benchmark                      # scenes, and frames of a Bevy app
+```
+
+It takes about a minute, two for a comparison, and the other version
+is built the first time. Both are run in turn, and compared by what
+the computer cannot disturb: instructions, allocations and bytes stay
+the same however busy it is. Cycles are compared as well, as only they
+have the time that memory takes, but only a large difference counts.
+It fails if anything became worse. On Linux the counters need
+`kernel.perf_event_paranoid` at 2 or less.
+
 ## Inspirations and Similar Projects
 
 - [Motion Canvas](https://motioncanvas.io/)

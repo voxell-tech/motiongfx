@@ -10,11 +10,22 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 
+[lib]
+bench = false
+
+# See "Performance" in the README of the repository.
+[[bench]]
+name = "timeline"
+harness = false
+
 [dependencies]
 motiongfx_interp = { workspace = true, default-features = false }
 field_path = { workspace = true }
 hashbrown = { workspace = true, features = ["default-hasher"] }
 serde = { workspace = true, features = ["derive"], optional = true }
+
+[dev-dependencies]
+benchmark = { path = "../../benchmark" }
 
 [lints]
 workspace = true
