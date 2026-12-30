@@ -9,6 +9,8 @@ use motiongfx::prelude::*;
 use motiongfx_scene::prelude::*;
 use serde_json::Value;
 
+pub mod random;
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Card {
     pub at: [f32; 2],

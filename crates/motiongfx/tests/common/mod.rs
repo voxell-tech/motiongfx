@@ -7,6 +7,8 @@ use std::time::Duration;
 
 use motiongfx::prelude::*;
 
+pub mod model;
+
 pub const CUBE: u32 = 0;
 pub const BALL: u32 = 1;
 
