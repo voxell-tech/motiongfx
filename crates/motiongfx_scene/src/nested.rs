@@ -4,7 +4,8 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::ops::Bound;
 
-use hashbrown::{HashMap, HashSet};
+use hashbrown::HashMap;
+use serde_json::{Map, Value};
 
 use crate::names::{NodeId, SubjectName};
 use crate::node::{Kind, MotionSpec, Node};
@@ -38,14 +39,24 @@ pub trait Library {
 /// one twice are a hundred thousand of the last.
 const MOST: usize = 1 << 26;
 
+/// How many nodes a scene is in another one.
+fn count(scene: &Scene) -> usize {
+    let fields = scene.stage.values().map(|fields| fields.len());
+    scene.nodes.len() + fields.sum::<usize>()
+}
+
 struct Expanding<'a> {
     library: &'a dyn Library,
     /// The scenes that the one being expanded is in.
     within: Vec<String>,
-    /// How many bytes a scene is.
+    /// How many bytes a scene takes.
     sizes: HashMap<String, usize>,
+    /// How many it takes at least with those in it.
+    least: HashMap<String, usize>,
     /// How many more there can be.
     room: usize,
+    /// The same, with those that there was no room for in the end.
+    tries: usize,
     added: Vec<NodeId>,
     scene: Scene,
 }
@@ -54,7 +65,7 @@ impl Scene {
     /// This, with what the other scenes in it do in the place of every
     /// [`Kind::Scene`]: that is then a group, and what is in it has
     /// ids like `outer/inner`. What the other scene has on its stage
-    /// is set as it starts.
+    /// is set as it starts. What is wrong in it has such a path too.
     ///
     /// A node whose scene is not there, which would play itself or
     /// which is too big stays as it is. [`Layout::problems`] says so.
@@ -65,25 +76,30 @@ impl Scene {
             library,
             within: Vec::new(),
             sizes: HashMap::default(),
+            least: HashMap::default(),
             room: MOST,
+            tries: 2 * MOST,
             added: Vec::new(),
             scene: self.clone(),
         };
-        // Those that are too big, which is found out once.
-        let mut too_big = HashSet::new();
         for (id, node) in &self.nodes {
-            if too_big.contains(&node.scene) {
+            let Some(name) = &node.scene else {
+                continue;
+            };
+            let room = expanding.room;
+            if expanding.least(name, 0) > room {
                 continue;
             }
-            let room = expanding.room;
+            let rest = expanding.scene.rest.clone();
             if !expanding.expand(id) {
-                too_big.insert(&node.scene);
                 expanding.room = room;
+                expanding.least.insert(name.clone(), usize::MAX);
                 for id in &expanding.added {
                     expanding.scene.nodes.remove(id);
                 }
                 let nodes = &mut expanding.scene.nodes;
                 nodes.insert(id.clone(), node.clone());
+                expanding.scene.rest = rest;
             }
             expanding.added.clear();
         }
@@ -92,6 +108,43 @@ impl Scene {
 }
 
 impl Expanding<'_> {
+    /// How many bytes a scene takes, without the names of what it is
+    /// in.
+    fn size_of(&mut self, name: &str, scene: &Scene) -> usize {
+        *self.sizes.entry_ref(name).or_insert_with(|| {
+            let text = serde_json::to_string(scene);
+            let text = text.map_or(0, |text| text.len());
+            text + count(scene) * size_of::<Node>()
+        })
+    }
+
+    /// How many bytes a scene takes at least with those in it, so most
+    /// that are too big are never put in.
+    fn least(&mut self, name: &str, depth: usize) -> usize {
+        if let Some(size) = self.least.get(name) {
+            return *size;
+        }
+        let library = self.library;
+        let Some(scene) =
+            library.scene(name).filter(|_| depth < DEEPEST)
+        else {
+            return 0;
+        };
+        // It is not played in itself.
+        self.least.insert(name.into(), 0);
+        let mut least = self.size_of(name, scene);
+        for node in scene.nodes.values() {
+            if let Some(name) = &node.scene
+                && node.kind == Some(Kind::Scene)
+            {
+                let inner = self.least(name, depth + 1);
+                least = least.saturating_add(inner);
+            }
+        }
+        self.least.insert(name.into(), least);
+        least
+    }
+
     /// Puts what the scene of a node does into it. Returns whether
     /// there was room for all of it.
     fn expand(&mut self, id: &NodeId) -> bool {
@@ -116,18 +169,17 @@ impl Expanding<'_> {
         node.kind = Some(Kind::All);
 
         let start = self.start_of(id);
-        let size = self.sizes.entry_ref(&name).or_insert_with(|| {
-            serde_json::to_string(inner).map_or(0, |text| text.len())
-        });
-        let fields = inner.stage.values().map(|fields| fields.len());
-        let count = inner.nodes.len() + fields.sum::<usize>();
+        let size = self.size_of(&name, inner);
         let outer_len = outer.as_ref().map_or(0, |outer| outer.len());
-        let each = size_of::<Node>() + start.len() + outer_len;
-        let size = size.saturating_add(count.saturating_mul(each));
-        let Some(room) = self.room.checked_sub(size) else {
+        let names = count(inner) * (start.len() + outer_len);
+        let size = size.saturating_add(names);
+        let left = self.room.checked_sub(size);
+        let Some((room, tries)) =
+            left.zip(self.tries.checked_sub(size))
+        else {
             return false;
         };
-        self.room = room;
+        (self.room, self.tries) = (room, tries);
 
         let named = |subject: &SubjectName| match &outer {
             Some(outer) => library.within(outer, subject),
@@ -176,6 +228,27 @@ impl Expanding<'_> {
                 }
                 self.added.push(id.as_str().into());
                 self.scene.nodes.insert(id.into(), set);
+            }
+        }
+        for (part, value) in &inner.rest {
+            match (&**part, value) {
+                ("nodes" | "stage", Value::Object(others)) => {
+                    let all = self.scene.rest.entry(part);
+                    let all =
+                        all.or_insert_with(|| Map::new().into());
+                    // Or all of the part is something else.
+                    let Value::Object(all) = all else {
+                        continue;
+                    };
+                    for (name, value) in others {
+                        all.entry(alloc::format!("{start}{name}"))
+                            .or_insert_with(|| value.clone());
+                    }
+                }
+                _ => {
+                    let name = alloc::format!("{start}{part}");
+                    self.scene.rest.insert(name, value.clone());
+                }
             }
         }
         self.within.push(name);

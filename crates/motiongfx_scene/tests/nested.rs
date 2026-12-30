@@ -1,5 +1,6 @@
 //! Scenes that play other scenes.
 
+use std::cell::Cell;
 use std::collections::BTreeMap;
 
 use motiongfx::prelude::*;
@@ -166,4 +167,77 @@ fn a_subject_in_a_subject_has_both_names() {
     assert_eq!(within("door", "leaf"), "door/leaf");
     assert_eq!(within("door", ""), "door");
     assert_eq!(within("", "leaf"), "leaf");
+}
+
+/// Also what is beside its nodes.
+#[test]
+fn what_is_wrong_in_another_scene_is_named() {
+    let mut library = scenes();
+    let wrong = scene(json!({
+        "nodes": { "a": 5, "b": { "kind": "pause", "sec": 1 } },
+        "stage": { "logo": 3 },
+        "extra": 1,
+    }));
+    library.0.insert("wrong", wrong);
+    library.0.insert("empty", scene(json!({ "nodes": 5 })));
+    let whole = scene(json!({ "nodes": {
+        "play": { "kind": "scene", "scene": "wrong" },
+        "rest": { "kind": "scene", "scene": "empty" },
+    } }));
+    let whole = whole.expanded(&library);
+    let layout = Layout::new(&whole, &Motions::default());
+    let problems = layout.problems.iter().map(ToString::to_string);
+    assert_eq!(
+        problems.collect::<Vec<_>>(),
+        [
+            "`play/a`: it has to be an object, and is 5",
+            "a scene has no `play/extra`: there are nodes, stage",
+            "`rest/nodes` has to be an object, and is 5",
+            "stage: play/logo has to be an object of fields, and \
+             is 3",
+            "`play/b`: there is no `sec`: did you mean `secs`?",
+        ]
+    );
+}
+
+/// A hundred scenes that each play the next one twice, and with
+/// `is_round` the last one the first.
+#[test]
+fn many_scenes_that_are_too_big_are_found_out_quickly() {
+    struct Counted(BTreeMap<String, Scene>, Cell<usize>);
+    impl Library for Counted {
+        fn scene(&self, name: &str) -> Option<&Scene> {
+            self.1.set(self.1.get() + 1);
+            self.0.get(name)
+        }
+    }
+    for is_round in [false, true] {
+        let name = |nr: usize| match nr {
+            100 if is_round => "s0".to_string(),
+            100 => "end".to_string(),
+            nr => format!("s{nr}"),
+        };
+        let play =
+            |name: String| json!({ "kind": "scene", "scene": name });
+        let scenes = (0..100).map(|nr| {
+            let next = play(name(nr + 1));
+            let nodes = json!({ "a": next, "b": next });
+            (name(nr), scene(json!({ "nodes": nodes })))
+        });
+        let mut library = Counted(scenes.collect(), Cell::new(0));
+        let end = json!({ "nodes": { "a": { "kind": "pause" } } });
+        library.0.insert("end".into(), scene(end));
+        let nodes = (0..100).map(|nr| (name(nr), play(name(nr))));
+        let nodes = nodes.collect::<serde_json::Map<_, _>>();
+        let whole = scene(json!({ "nodes": nodes }));
+        let all = whole.expanded(&library);
+        // As often as for one that takes all the room there is.
+        let count = library.1.get();
+        assert!(count < 1_000_000, "{count}");
+        assert!(all.nodes.len() < 500_000, "{}", all.nodes.len());
+        if !is_round {
+            assert_eq!(all.nodes["s0"], whole.nodes["s0"]);
+            assert!(all.nodes.len() > 50_000, "{}", all.nodes.len());
+        }
+    }
 }

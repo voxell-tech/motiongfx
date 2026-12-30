@@ -180,6 +180,22 @@ impl<W: 'static> SceneRegistry<W> {
     }
 }
 
+fn has_lost_number(value: &Value, back: &Value) -> bool {
+    match (value, back) {
+        (Value::Number(_), Value::Null) => true,
+        (Value::Array(all), Value::Array(back)) => {
+            all.iter().zip(back).any(|(a, b)| has_lost_number(a, b))
+        }
+        (Value::Object(all), Value::Object(back)) => {
+            all.iter().any(|(name, value)| {
+                back.get(name)
+                    .is_some_and(|back| has_lost_number(value, back))
+            })
+        }
+        _ => false,
+    }
+}
+
 fn make<W, S, T, V>(
     field: &Field<S, T>,
     read: fn(V) -> T,
@@ -190,17 +206,26 @@ where
     W: SubjectSource<SubjectName, S> + 'static,
     S: Clone + ThreadSafe,
     T: Clone + ThreadSafe,
-    V: DeserializeOwned,
+    V: Serialize + DeserializeOwned,
 {
     let Field { path, interp, by } = *field;
     let field = node.field.as_deref().unwrap_or_default();
     let subject = node.subject.clone().unwrap_or_else(|| "".into());
     let parse = |value: &Value| {
-        V::deserialize(value).map(read).map_err(|error| {
+        let read_value = V::deserialize(value).map_err(|error| {
             alloc::format!(
                 "{value} is not a value of {field}: {error}"
             )
-        })
+        })?;
+        // A number that the field has no room for is infinite there,
+        // which is written as `null`.
+        let back = serde_json::to_value(&read_value);
+        if back.is_ok_and(|back| has_lost_number(value, &back)) {
+            return Err(alloc::format!(
+                "{value} has a number that is too big for {field}"
+            ));
+        }
+        Ok(read(read_value))
     };
     let mut repeat = match node.repeat {
         Some(RepeatSpec::Times(times)) => Repeat::times(times),

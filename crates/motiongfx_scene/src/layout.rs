@@ -37,8 +37,9 @@ pub struct Placed {
     /// How many nodes it is in.
     pub depth: usize,
     pub start: Duration,
-    /// Something in it can go on for longer
-    /// ([`Kind::Any`]).
+    /// Something in it can go on for longer: in a [`Kind::Any`], and
+    /// in a [`Kind::Chain`], which ends with its last node, if that
+    /// one has a negative [`Node::delay`].
     pub duration: Duration,
 }
 
@@ -267,16 +268,19 @@ impl<'a> Placing<'a> {
             Some(Kind::Flow) => {
                 let mut at = start;
                 let mut last = start;
+                let every =
+                    self.shift(id, Duration::ZERO, node.every);
                 for child in children {
                     let end = self.place(child, at, start, depth + 1);
                     last = last.max(end);
-                    at = self.shift(id, at, node.every);
+                    at = at.saturating_add(every);
                 }
                 last
             }
             Some(Kind::Act) => {
                 start.saturating_add(self.length(id, node))
             }
+            Some(Kind::Pause) if node.secs < 0.0 => start,
             Some(Kind::Pause) => self.shift(id, start, node.secs),
             Some(Kind::Scene) => {
                 if let Some(scene) = &node.scene {

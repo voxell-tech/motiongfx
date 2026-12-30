@@ -407,3 +407,56 @@ fn marks_with_an_event_are_reached_once() {
     assert_eq!(between(5000, 1000), ["late", "one", "two"]);
     assert_eq!(between(1000, 0), ["start"]);
 }
+
+#[test]
+fn a_mistake_in_a_time_is_named_once_and_has_no_effect() {
+    let mut nodes = json!({
+        "chain": { "kind": "chain" },
+        "a": { "kind": "pause", "in": "chain", "order": "a",
+               "secs": 5 },
+        "b": { "kind": "pause", "in": "chain", "order": "b",
+               "secs": -3 },
+        "c": { "kind": "pause", "in": "chain", "order": "c",
+               "secs": 1 },
+        "flow": { "kind": "flow", "every": 1e20 },
+    });
+    for nr in 0..50 {
+        nodes[format!("n{nr}")] =
+            json!({ "kind": "pause", "in": "flow" });
+    }
+    let scene = scene(json!({ "nodes": nodes }));
+    let layout = Layout::new(&scene, &Motions::default());
+    let named = layout.problems.iter().map(ToString::to_string);
+    assert_eq!(
+        named.collect::<Vec<_>>(),
+        [
+            "`b`: `secs` cannot be negative, and is -3",
+            "`flow`: 100000000000000000000 seconds is no time",
+        ]
+    );
+    let c = layout.nodes.iter().find(|placed| &*placed.id == "c");
+    assert_eq!(c.unwrap().start, s(5));
+}
+
+/// It would be infinite, and what is on the way to it no number.
+#[test]
+fn a_number_too_big_for_its_field_is_named() {
+    let act = |field: &str, to: Value| {
+        json!({ "kind": "act", "subject": "title", "field": field,
+            "to": to })
+    };
+    let scene = scene(json!({ "nodes": {
+        "a": act("opacity", json!(1e39)),
+        "b": act("at", json!([1, -1e39])),
+        "c": act("opacity", json!(1e38)),
+    } }));
+    let timeline = SceneTimeline::<World>::new(&scene, &registry());
+    let named = timeline.problems().iter().map(ToString::to_string);
+    assert_eq!(
+        named.collect::<Vec<_>>(),
+        [
+            "`a`: 1e+39 has a number that is too big for opacity",
+            "`b`: [1,-1e+39] has a number that is too big for at",
+        ]
+    );
+}
