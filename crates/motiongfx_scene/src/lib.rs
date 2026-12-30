@@ -33,7 +33,7 @@ pub mod prelude {
     pub use crate::node::{Kind, MotionSpec, Node, RepeatSpec};
     pub use crate::registry::{Field, SceneRegistry};
     pub use crate::scene::Scene;
-    pub use crate::timeline::SceneTimeline;
+    pub use crate::timeline::{Mark, SceneTimeline};
 }
 
 pub use motiongfx;

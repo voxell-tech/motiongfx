@@ -42,6 +42,17 @@ pub(crate) trait Playable:
         playhead: &mut Playhead,
         world: &mut BevyWorld,
     );
+
+    /// Says what a [`Player`] on `entity` has reached, playing on from
+    /// one time to another.
+    fn say_reached(
+        &mut self,
+        _entity: Entity,
+        _from: Duration,
+        _to: Duration,
+        _commands: &mut Commands,
+    ) {
+    }
 }
 
 /// A [`Timeline`] that a [`Player`] on its entity plays, from the
@@ -164,10 +175,17 @@ pub struct SectionEnded {
 
 fn advance<T: Playable>(
     mut commands: Commands,
-    mut players: Query<(Entity, &T, &mut BevyPlayhead, &mut Player)>,
+    mut players: Query<(
+        Entity,
+        &mut T,
+        &mut BevyPlayhead,
+        &mut Player,
+    )>,
     time: Res<Time>,
 ) {
-    for (entity, playable, mut playhead, mut player) in &mut players {
+    for (entity, mut playable, mut playhead, mut player) in
+        &mut players
+    {
         if !player.is_playing {
             continue;
         }
@@ -197,18 +215,27 @@ fn advance<T: Playable>(
             let now = playhead.moment();
             (SectionEnd::Start, now == start && before != start)
         };
-        if is_at_end {
+        let ended = is_at_end.then(|| {
             let section = playhead.section(timeline);
             let last = match end {
                 SectionEnd::Start => 0,
                 SectionEnd::End => timeline.stops().count(),
             };
-            commands.trigger(SectionEnded {
+            SectionEnded {
                 entity,
                 section,
                 end,
                 is_last: section == last,
-            });
+            }
+        });
+        playable.bypass_change_detection().say_reached(
+            entity,
+            before.time,
+            playhead.time(),
+            &mut commands,
+        );
+        if let Some(ended) = ended {
+            commands.trigger(ended);
         }
     }
 }

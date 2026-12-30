@@ -1,6 +1,6 @@
 //! Timelines, live motion and scenes in an app.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use bevy::prelude::*;
 use bevy::time::TimeUpdateStrategy;
@@ -11,7 +11,14 @@ fn app(frame: Duration) -> App {
     let mut app = App::new();
     app.add_plugins((
         MinimalPlugins,
-        AssetPlugin::default(),
+        AssetPlugin {
+            file_path: concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/assets"
+            )
+            .into(),
+            ..default()
+        },
         BevyMotionGfxPlugin,
     ))
     .init_resource::<Ends>()
@@ -216,4 +223,128 @@ fn a_name_goes_to_the_next_that_has_it() {
     assert_eq!(entity(world), Some(third));
     world.entity_mut(third).remove::<SceneSubject>();
     assert_eq!(entity(world), None);
+}
+
+/// The events of an app, with the time and the node.
+#[cfg(feature = "scene")]
+#[derive(Resource, Default)]
+struct Marks(Vec<(u64, String, String)>);
+
+#[cfg(feature = "scene")]
+fn scene_app(frame: Duration) -> App {
+    let mut app = app(frame);
+    app.init_resource::<Marks>().add_observer(
+        |reached: On<MarkReached>,
+         playheads: Query<&BevyPlayhead>,
+         mut marks: ResMut<Marks>| {
+            let playhead = playheads.get(reached.entity).unwrap();
+            marks.0.push((
+                playhead.time().as_millis() as u64,
+                reached.mark.node.to_string(),
+                reached.mark.event.clone(),
+            ));
+        },
+    );
+    app
+}
+
+#[cfg(feature = "scene")]
+#[test]
+fn a_scene_plays_the_files_that_are_in_it() {
+    let mut app = scene_app(Duration::ZERO);
+    let leaf = |app: &mut App, name: &str| {
+        let name = SceneSubject::new(format!("{name}/leaf"));
+        app.world_mut().spawn((Transform::default(), name)).id()
+    };
+    let left = leaf(&mut app, "left");
+    let right = leaf(&mut app, "right");
+    let server = app.world().resource::<AssetServer>();
+    let scene = BevyScene::new(server.load("doors.mgx.json"));
+    let player = app.world_mut().spawn(scene).id();
+    let layout = |app: &App| {
+        let scene = app.world().get::<BevyScene>(player).unwrap();
+        scene.timeline().layout().clone()
+    };
+    let start = Instant::now();
+    while layout(&app).nodes.is_empty() {
+        app.update();
+        assert!(start.elapsed() < s(20), "it is not loaded");
+    }
+    // One scene that is not there does not keep the others.
+    let layout = layout(&app);
+    let problems = layout.problems.iter().map(ToString::to_string);
+    let problems = problems.collect::<Vec<_>>();
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert!(problems[0].contains("gone.mgx.json"), "{problems:?}");
+    assert_eq!(layout.duration, s(2));
+
+    app.insert_resource(TimeUpdateStrategy::ManualDuration(ms(250)));
+    updates(&mut app, 3);
+    let at = x(&app, left);
+    assert_eq!((at, x(&app, right)), (3.0, 0.0));
+    updates(&mut app, 8);
+    assert_eq!((x(&app, left), x(&app, right)), (4.0, 4.0));
+    let mark = |time: u64, node: &str| {
+        (time, node.to_string(), "sound".to_string())
+    };
+    let marks = &app.world().resource::<Marks>().0;
+    let expected =
+        [mark(500, "left/creaks"), mark(1500, "right/creaks")];
+    assert_eq!(marks[..], expected);
+}
+
+#[cfg(feature = "scene")]
+#[test]
+fn every_mark_is_reached_once() {
+    use bevy_motiongfx::motiongfx_scene::prelude::*;
+
+    let mark = |event: &str| Branch::mark("").event(event).id(event);
+    let stop = |event: &str| {
+        let mut stop = Branch::stop().event(event).id(event);
+        stop.node.delay = 0.5;
+        stop
+    };
+    let all = Branch::chain([
+        mark("start"),
+        stop("stop"),
+        mark("again"),
+        Branch::pause(0.5),
+        mark("end"),
+    ]);
+    let mut scene = Scene::default();
+    scene.insert(None, None, all, &mut Ids::new(1)).unwrap();
+    let mut app = scene_app(ms(250));
+    let world = app.world_mut();
+    let mut scenes = world.resource_mut::<Assets<MotionScene>>();
+    let scene = BevyScene::new(scenes.add(MotionScene(scene)));
+    let player = world.spawn(scene).id();
+    let reached = |app: &mut App| {
+        let marks = &mut app.world_mut().resource_mut::<Marks>().0;
+        let marks = core::mem::take(marks).into_iter();
+        marks.map(|(_, _, event)| event).collect::<Vec<_>>()
+    };
+    let seek = |app: &mut App, to: Moment| {
+        let world = app.world_mut();
+        world.get_mut::<BevyPlayhead>(player).unwrap().seek(to);
+    };
+    updates(&mut app, 1);
+    assert_eq!(reached(&mut app), ["start"]);
+    // It rests at the stop.
+    updates(&mut app, 4);
+    assert_eq!(reached(&mut app), ["stop", "again"]);
+    seek(&mut app, Moment::after(ms(500)));
+    updates(&mut app, 4);
+    assert_eq!(reached(&mut app), ["end"]);
+    // What is skipped is not reached, but what it plays on from is.
+    seek(&mut app, Moment::after(ms(0)));
+    updates(&mut app, 1);
+    assert_eq!(reached(&mut app), ["start"]);
+    seek(&mut app, Moment::after(ms(900)));
+    updates(&mut app, 1);
+    assert_eq!(reached(&mut app), ["end"]);
+    // Backward.
+    let mut play = app.world_mut().get_mut::<Player>(player).unwrap();
+    play.speed = -1.0;
+    updates(&mut app, 4);
+    assert_eq!(reached(&mut app), ["again", "stop"]);
 }

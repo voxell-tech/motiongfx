@@ -1,16 +1,22 @@
 //! [Scenes](motiongfx_scene) in Bevy: files that are played, and
 //! played on when they change.
 
+use alloc::string::String;
 use alloc::vec::Vec;
+use core::iter;
+use core::time::Duration;
 
 use bevy_app::prelude::*;
 use bevy_asset::io::Reader;
-use bevy_asset::{AssetEvent, AssetLoader, LoadContext, prelude::*};
+use bevy_asset::{
+    AssetEvent, AssetLoadFailedEvent, AssetLoader, AssetPath,
+    LoadContext, LoadState, prelude::*,
+};
 use bevy_derive::{Deref, DerefMut};
 use bevy_ecs::component::Mutable;
 use bevy_ecs::prelude::*;
 use bevy_math::{EulerRot, Quat, Vec3};
-use bevy_platform::collections::HashMap;
+use bevy_platform::collections::{HashMap, HashSet};
 use bevy_reflect::TypePath;
 use bevy_transform::components::Transform;
 use motiongfx::prelude::*;
@@ -197,18 +203,35 @@ impl AssetLoader for SceneLoader {
 
 /// Plays a [`MotionScene`], and goes on playing it where it is when it
 /// changes.
+///
+/// A scene in it is the asset with that path. All of them are loaded
+/// before it plays. For every mark with an event that its [`Player`]
+/// reaches there is a [`MarkReached`].
 #[derive(Component, Default)]
 #[require(BevyPlayhead, Player)]
 pub struct BevyScene {
     scene: Handle<MotionScene>,
+    /// The scenes in it, and those in them, by their paths.
+    inner: HashMap<String, Handle<MotionScene>>,
     timeline: SceneTimeline<BevyWorld>,
+    /// The time up to which marks were reached, or none before it has
+    /// played.
+    reached: Option<Duration>,
+}
+
+/// A [`Player`] has reached a mark of a [`BevyScene`] that has an
+/// event, forward or backward.
+#[derive(EntityEvent, Debug, Clone)]
+pub struct MarkReached {
+    pub entity: Entity,
+    pub mark: Mark,
 }
 
 impl BevyScene {
     pub fn new(scene: Handle<MotionScene>) -> Self {
         Self {
             scene,
-            timeline: SceneTimeline::default(),
+            ..Self::default()
         }
     }
 
@@ -230,14 +253,95 @@ impl Playable for BevyScene {
     ) {
         self.timeline.apply(playhead, world);
     }
+
+    fn say_reached(
+        &mut self,
+        entity: Entity,
+        from: Duration,
+        to: Duration,
+        commands: &mut Commands,
+    ) {
+        if self.timeline.layout().nodes.is_empty() {
+            return;
+        }
+        // One that starts here, or was put here, reaches this too.
+        let is_new = self.reached != Some(from);
+        self.reached = Some(to);
+        let marks = self.timeline.marks().iter();
+        let here = marks.filter(|mark| is_new && mark.at == from);
+        let next = self.timeline.marks_between(from, to);
+        for mark in here.chain(next) {
+            let mark = mark.clone();
+            commands.trigger(MarkReached { entity, mark });
+        }
+    }
+}
+
+/// The scenes in a [`BevyScene`] that are loaded.
+struct Loaded<'a> {
+    scenes: &'a Assets<MotionScene>,
+    paths: &'a HashMap<String, Handle<MotionScene>>,
+}
+
+impl Library for Loaded<'_> {
+    fn scene(&self, name: &str) -> Option<&Scene> {
+        let scene = self.scenes.get(self.paths.get(name)?)?;
+        Some(&scene.0)
+    }
+}
+
+/// Loads every scene in `scene` and in those that is not in `inner`,
+/// and leaves no other there. Returns whether some are still loading.
+fn load_inner(
+    scene: &Scene,
+    inner: &mut HashMap<String, Handle<MotionScene>>,
+    scenes: &Assets<MotionScene>,
+    server: &AssetServer,
+) -> bool {
+    let mut old = core::mem::take(inner);
+    let mut is_loading = false;
+    let mut open = Vec::from([scene]);
+    while let Some(scene) = open.pop() {
+        for node in scene.nodes.values() {
+            let Some(name) = &node.scene else {
+                continue;
+            };
+            if node.kind != Some(Kind::Scene)
+                || inner.contains_key(name)
+            {
+                continue;
+            }
+            let Some(handle) = old.remove(name).or_else(|| {
+                let path = AssetPath::try_parse(name).ok()?;
+                Some(server.load(path.into_owned()))
+            }) else {
+                continue;
+            };
+            match scenes.get(&handle) {
+                Some(scene) => open.push(scene),
+                None => {
+                    is_loading |= matches!(
+                        server.get_load_state(&handle),
+                        Some(LoadState::Loading)
+                    );
+                }
+            }
+            inner.insert(name.clone(), handle);
+        }
+    }
+    is_loading
 }
 
 fn follow_scenes(
     mut players: Query<&mut BevyScene>,
     mut changes: MessageReader<AssetEvent<MotionScene>>,
     scenes: Res<Assets<MotionScene>>,
+    mut failures: MessageReader<AssetLoadFailedEvent<MotionScene>>,
     registry: Res<BevySceneRegistry>,
+    server: Res<AssetServer>,
 ) {
+    let failed = failures.read().map(|failure| failure.id);
+    let failed = failed.collect::<HashSet<_>>();
     let changed = changes
         .read()
         .filter_map(|change| match change {
@@ -245,15 +349,40 @@ fn follow_scenes(
             | AssetEvent::Modified { id } => Some(*id),
             _ => None,
         })
-        .collect::<Vec<_>>();
+        .collect::<HashSet<_>>();
     for mut player in &mut players {
-        let id = player.scene.id();
-        if (player.is_added() || changed.contains(&id))
-            && let Some(MotionScene(scene)) = scenes.get(id)
-        {
-            player.timeline.update(scene, &registry);
-            for problem in player.timeline.problems() {
-                warn!("{id}: {problem}");
+        let is_new = player.is_added();
+        let own = player.bypass_change_detection();
+        let id = own.scene.id();
+        let mut ids =
+            iter::once(id).chain(own.inner.values().map(Handle::id));
+        let is_changed =
+            is_new || ids.clone().any(|id| changed.contains(&id));
+        if !is_changed && !ids.any(|id| failed.contains(&id)) {
+            continue;
+        }
+        let Some(MotionScene(scene)) = scenes.get(id) else {
+            continue;
+        };
+        if is_changed {
+            // They may be there by now.
+            own.inner.retain(|_, scene| {
+                let state = server.get_load_state(&*scene);
+                !matches!(state, Some(LoadState::Failed(_)))
+            });
+        }
+        if load_inner(scene, &mut own.inner, &scenes, &server) {
+            continue;
+        }
+        let scene = scene.expanded(&Loaded {
+            scenes: &scenes,
+            paths: &own.inner,
+        });
+        player.timeline.update(&scene, &registry);
+        for problem in player.timeline.problems() {
+            match server.get_path(id) {
+                Some(path) => warn!("{path}: {problem}"),
+                None => warn!("{id}: {problem}"),
             }
         }
     }

@@ -2,6 +2,8 @@
 //! scene changes.
 
 use alloc::string::String;
+use alloc::vec::Vec;
+use core::iter;
 use core::time::Duration;
 
 use hashbrown::HashMap;
@@ -65,6 +67,15 @@ enum Origin {
     Node(NodeId),
 }
 
+/// A [`Kind::Mark`] with an [event](Node::event), and when it is.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Mark {
+    pub node: NodeId,
+    pub at: Duration,
+    pub event: String,
+    pub data: Option<Value>,
+}
+
 /// A [`Timeline`] that plays a [`Scene`].
 ///
 /// [`Self::update`] brings it up to date with a scene that has
@@ -74,6 +85,8 @@ pub struct SceneTimeline<W> {
     timeline: Timeline<W>,
     bound: HashMap<Origin, Bound>,
     layout: Layout,
+    /// By time.
+    marks: Vec<Mark>,
     updates: u64,
 }
 
@@ -83,6 +96,7 @@ impl<W: 'static> Default for SceneTimeline<W> {
             timeline: Timeline::new(),
             bound: HashMap::default(),
             layout: Layout::default(),
+            marks: Vec::new(),
             updates: 0,
         }
     }
@@ -133,6 +147,7 @@ impl<W: 'static> SceneTimeline<W> {
             }
         }
         self.timeline.clear_markers();
+        self.marks.clear();
         let all = core::mem::take(&mut self.layout.nodes);
         for (placed, node) in all.iter().zip(nodes) {
             if node.kind == Some(Kind::Mark) {
@@ -141,6 +156,14 @@ impl<W: 'static> SceneTimeline<W> {
                     name: node.name.clone(),
                     is_stop: node.stop,
                 });
+                if let Some(event) = &node.event {
+                    self.marks.push(Mark {
+                        node: placed.id.clone(),
+                        at: placed.start,
+                        event: event.clone(),
+                        data: node.data.clone(),
+                    });
+                }
             }
             let is_act = node.kind == Some(Kind::Act)
                 && node.subject.is_some()
@@ -164,6 +187,7 @@ impl<W: 'static> SceneTimeline<W> {
             }
             order += 1;
         }
+        self.marks.sort_by_key(|mark| mark.at);
         self.layout.nodes = all;
         self.layout.problems.extend(problems);
         let gone =
@@ -239,6 +263,36 @@ impl<W: 'static> SceneTimeline<W> {
     /// What of the scene is not played, and why.
     pub fn problems(&self) -> &[Problem] {
         &self.layout.problems
+    }
+
+    /// The marks that have an event, by time.
+    pub fn marks(&self) -> &[Mark] {
+        &self.marks
+    }
+
+    /// The marks with an event that are reached on the way from `from`
+    /// to `to`, one after another. Those at `from` are not: whoever
+    /// goes on from there has reached them already.
+    pub fn marks_between(
+        &self,
+        from: Duration,
+        to: Duration,
+    ) -> impl Iterator<Item = &Mark> {
+        let before = |at: Duration| {
+            self.marks.partition_point(|mark| mark.at < at)
+        };
+        let until = |at: Duration| {
+            self.marks.partition_point(|mark| mark.at <= at)
+        };
+        let is_backward = to < from;
+        let mut marks = match is_backward {
+            true => self.marks[before(to)..before(from)].iter(),
+            false => self.marks[until(from)..until(to)].iter(),
+        };
+        iter::from_fn(move || match is_backward {
+            true => marks.next_back(),
+            false => marks.next(),
+        })
     }
 
     /// The clip of a [`Kind::Act`].

@@ -373,3 +373,33 @@ fn the_outline_says_what_happens() {
     );
     assert_eq!(layout.outline(&scene), expected);
 }
+
+#[test]
+fn marks_with_an_event_are_reached_once() {
+    let mark = |order: &str, delay: f64, event: Option<&str>| {
+        json!({ "kind": "mark", "in": "all", "order": order,
+            "delay": delay, "event": event, "data": 5 })
+    };
+    let scene = scene(json!({ "nodes": {
+        "all": { "kind": "all" },
+        "late": mark("a", 2.0, Some("late")),
+        "start": mark("b", 0.0, Some("start")),
+        "one": mark("d", 1.0, Some("one")),
+        "none": mark("c", 1.0, None),
+        "two": mark("c", 1.0, Some("two")),
+    } }));
+    let timeline = SceneTimeline::<World>::new(&scene, &registry());
+    let between = |from: u64, to: u64| {
+        let marks = timeline.marks_between(ms(from), ms(to));
+        marks.map(|mark| &*mark.event).collect::<Vec<_>>()
+    };
+    assert_eq!(timeline.marks().len(), 4);
+    assert_eq!(timeline.marks()[0].data, Some(json!(5)));
+    assert_eq!(between(0, 999), [""; 0]);
+    assert_eq!(between(999, 1000), ["two", "one"]);
+    assert_eq!(between(1000, 1000), [""; 0]);
+    assert_eq!(between(1000, 5000), ["late"]);
+    // And the same on the way back.
+    assert_eq!(between(5000, 1000), ["late", "one", "two"]);
+    assert_eq!(between(1000, 0), ["start"]);
+}

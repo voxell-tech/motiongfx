@@ -93,6 +93,9 @@ timeline.apply(&mut playhead, &mut world);
 assert_eq!(world.0.x, 5.0);
 ```
 
+A mark can have an event for the app, such as a sound to play. Those
+that a playhead has reached are in [`SceneTimeline::marks_between`].
+
 ## Changing one
 
 [`Scene::apply`] makes an [`Edit`], which can come as JSON from
@@ -132,6 +135,7 @@ check its work without looking at a picture:
 
 [`Layout::outline`]: layout::Layout::outline
 [`SceneTimeline`]: timeline::SceneTimeline
+[`SceneTimeline::marks_between`]: timeline::SceneTimeline::marks_between
 [`SceneTimeline::problems`]: timeline::SceneTimeline::problems
 [`SceneTimeline::value_at`]: timeline::SceneTimeline::value_at
 [`SubjectName`]: names::SubjectName

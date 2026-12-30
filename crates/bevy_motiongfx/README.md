@@ -114,7 +114,9 @@ With the `scene` feature, `BevyScene` plays a `.mgx.json` file: a
 Give the entities it moves a `SceneSubject` with the name they have in
 it. `BevySceneRegistry` holds the fields that scenes can move; those of
 `Transform` are there. A scene plays on where it is when its file
-changes, and says in the log what is wrong with it.
+changes, and says in the log what is wrong with it. A scene in it is
+another file, by its path as an asset. For a mark with an event, such as
+a sound to play, the entity gets a `MarkReached` event.
 
 ## Version Matrix
 

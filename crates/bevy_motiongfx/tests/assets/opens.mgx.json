@@ -1,0 +1,12 @@
+{
+  "nodes": {
+    "turn": {
+      "kind": "act",
+      "subject": "leaf",
+      "field": "Transform.translation.x",
+      "to": 4,
+      "motion": { "secs": 1, "ease": "linear" }
+    },
+    "creaks": { "kind": "mark", "delay": 0.5, "event": "sound", "data": "creak.ogg" }
+  }
+}

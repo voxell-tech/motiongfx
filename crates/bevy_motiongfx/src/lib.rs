@@ -26,7 +26,8 @@ pub mod prelude {
 
     #[cfg(feature = "scene")]
     pub use crate::scene::{
-        BevyScene, BevySceneRegistry, MotionScene, SceneSubject,
+        BevyScene, BevySceneRegistry, MarkReached, MotionScene,
+        SceneSubject,
     };
 }
 
