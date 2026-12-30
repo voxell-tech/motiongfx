@@ -89,11 +89,11 @@ fn a_scene_that_is_not_there_or_plays_itself_is_named() {
     assert_eq!(
         problems,
         [
-            "`gone`: `fad` is no scene there is, or it plays itself: \
-         nothing is played here",
+            "`gone`: `fad` is no scene there is, plays itself or is \
+             too big: nothing is played here",
             "`none`: it has no `scene`",
-            "`round/again`: `round` is no scene there is, or it plays \
-         itself: nothing is played here",
+            "`round/again`: `round` is no scene there is, plays \
+             itself or is too big: nothing is played here",
         ]
     );
     assert_eq!(world_at(&whole, ms(500)).0["title"].opacity, 0.5);

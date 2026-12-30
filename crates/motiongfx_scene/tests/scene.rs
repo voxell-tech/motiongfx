@@ -174,7 +174,9 @@ fn any_object_is_a_scene() {
         ),
         (
             json!({ "stage": { "logo": 5, "title": { "text": "" } } }),
-            Some("logo has to be an object of fields, and is 5"),
+            Some(
+                "stage: logo has to be an object of fields, and is 5",
+            ),
         ),
     ] {
         let scene = scene(json.clone());
@@ -184,8 +186,10 @@ fn any_object_is_a_scene() {
         assert_eq!(problems.len(), usize::from(expected.is_some()));
         if let Some(expected) = expected {
             let said = problems[0].to_string();
-            assert!(said.contains(expected), "{said}");
+            assert!(said.starts_with(expected), "{said}");
         }
+        let layout = Layout::new(&scene, &Motions::default());
+        assert_eq!(layout.problems, problems);
         let is_there = json["nodes"]["wait"].is_object();
         let secs = timeline.layout().duration.as_secs();
         assert_eq!(secs, u64::from(is_there));

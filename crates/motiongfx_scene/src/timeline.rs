@@ -120,7 +120,7 @@ impl<W: 'static> SceneTimeline<W> {
         let nodes;
         (self.layout, nodes) =
             Layout::with_nodes(scene, &registry.motions);
-        let mut problems = scene.problems();
+        let mut problems = Vec::new();
         let mut order = 0;
         for (subject, fields) in &scene.stage {
             for (field, value) in fields {
@@ -141,7 +141,9 @@ impl<W: 'static> SceneTimeline<W> {
                 if let Err(what) = result {
                     problems.push(Problem {
                         node: None,
-                        what: alloc::format!("{subject}: {what}"),
+                        what: alloc::format!(
+                            "stage: {subject}: {what}"
+                        ),
                     });
                 }
             }

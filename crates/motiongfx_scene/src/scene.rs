@@ -184,8 +184,8 @@ impl Scene {
                 Value::Object(others) if name == "stage" => {
                     for (subject, value) in others {
                         let what = alloc::format!(
-                            "{subject} has to be an object of \
-                             fields, and is {value}"
+                            "stage: {subject} has to be an object \
+                             of fields, and is {value}"
                         );
                         report(None, what);
                     }

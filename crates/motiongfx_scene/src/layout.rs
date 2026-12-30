@@ -16,7 +16,7 @@ use crate::scene::{DEEPEST, Named, Scene, Tree};
 /// the scene plays.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Problem {
-    /// Where it is, if it is in a node and not on the stage.
+    /// Where it is, if it is in a node.
     pub node: Option<NodeId>,
     pub what: String,
 }
@@ -25,7 +25,7 @@ impl fmt::Display for Problem {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match &self.node {
             Some(node) => write!(f, "`{node}`: {}", self.what),
-            None => write!(f, "stage: {}", self.what),
+            None => f.write_str(&self.what),
         }
     }
 }
@@ -85,7 +85,8 @@ impl Layout {
             placed: HashSet::with_capacity(count),
             layout: Self {
                 nodes: Vec::with_capacity(count),
-                ..Self::default()
+                duration: Duration::ZERO,
+                problems: scene.problems(),
             },
             nodes: Vec::with_capacity(count),
         };
@@ -280,8 +281,8 @@ impl<'a> Placing<'a> {
             Some(Kind::Scene) => {
                 if let Some(scene) = &node.scene {
                     let what = alloc::format!(
-                        "`{scene}` is no scene there is, or it plays \
-                         itself: nothing is played here"
+                        "`{scene}` is no scene there is, plays \
+                         itself or is too big: nothing is played here"
                     );
                     self.report(id, what);
                 }
