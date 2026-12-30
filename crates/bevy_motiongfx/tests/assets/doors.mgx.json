@@ -1,0 +1,14 @@
+{
+  "nodes": {
+    "doors": { "kind": "chain" },
+    "left": {
+      "in": "doors", "order": "a",
+      "kind": "scene", "scene": "opens.mgx.json", "subject": "left"
+    },
+    "right": {
+      "in": "doors", "order": "b",
+      "kind": "scene", "scene": "opens.mgx.json", "subject": "right"
+    },
+    "gone": { "kind": "scene", "scene": "gone.mgx.json" }
+  }
+}

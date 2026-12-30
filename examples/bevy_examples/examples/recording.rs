@@ -3,8 +3,6 @@ use core::f32::consts::FRAC_PI_2;
 use bevy::color::palettes;
 use bevy::prelude::*;
 use bevy::render::view::screenshot::{Screenshot, save_to_disk};
-use bevy_motiongfx::BevyMotionGfxPlugin;
-use bevy_motiongfx::manager::TimelineComplete;
 use bevy_motiongfx::prelude::*;
 
 use crate::pipelines_ready::*;
@@ -31,6 +29,12 @@ fn main() {
             screenshot.run_if(in_state(PipelineState::Ready)),
         )
         .add_systems(Update, check_final_frame)
+        .init_resource::<Ended>()
+        .add_observer(
+            |_: On<SectionEnded>, mut ended: ResMut<Ended>| {
+                ended.0 = true;
+            },
+        )
         .insert_resource(ExitDelayTimer(Timer::from_seconds(
             EXIT_TIME,
             TimerMode::Once,
@@ -40,55 +44,45 @@ fn main() {
 
 fn screenshot(
     mut commands: Commands,
-    q_player: Query<&FixedRatePlayer, Without<TimelineComplete>>,
+    player: Single<&Player>,
+    ended: Res<Ended>,
 ) {
-    let Ok(player) = q_player.single() else {
+    let Clock::Frames { frame, .. } = player.clock else {
         return;
     };
-
-    if !player.is_playing {
+    if !player.is_playing || ended.0 {
         return;
     }
 
     commands.spawn(Screenshot::primary_window()).observe(
-        save_to_disk(format!(
-            "{}frame_{:05}.png",
-            SAVE_DIR, player.curr_frame
-        )),
+        save_to_disk(format!("{}frame_{:05}.png", SAVE_DIR, frame)),
     );
 }
 
-fn start_recording(mut q_player: Query<&mut FixedRatePlayer>) {
-    let Ok(mut player) = q_player.single_mut() else {
-        return;
-    };
-
-    player.set_playing(true);
+fn start_recording(mut player: Single<&mut Player>) {
+    player.is_playing = true;
 }
+
+#[derive(Resource, Default)]
+struct Ended(bool);
 
 #[derive(Resource)]
 struct ExitDelayTimer(Timer);
 
 // Quit on last frame captured.
 fn check_final_frame(
-    incomplete_players: Query<
-        &FixedRatePlayer,
-        Without<TimelineComplete>,
-    >,
+    ended: Res<Ended>,
     mut exit_timer: ResMut<ExitDelayTimer>,
     time: Res<Time>,
     mut app_exit: MessageWriter<AppExit>,
 ) {
-    if incomplete_players.is_empty()
-        && exit_timer.0.tick(time.delta()).is_finished()
-    {
+    if ended.0 && exit_timer.0.tick(time.delta()).is_finished() {
         app_exit.write(AppExit::Success);
     }
 }
 
 fn spawn_timeline(
     mut commands: Commands,
-    mut motiongfx: ResMut<MotionGfxManager>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
@@ -106,20 +100,18 @@ fn spawn_timeline(
         .id();
 
     // Build the timeline.
-    let mut b = motiongfx.create_builder();
+    let to_the_right = Vec3::new(10.0, 0.0, 1.0);
+    let track =
+        act(cube_id, path!(Transform.translation), by(to_the_right))
+            .with_interp(|start, end, t| arc_lerp_3d(*start, *end, t))
+            .play(s(1));
 
-    let track = b
-        .act_builder(cube_id, path!(Transform.translation), |x| {
-            x + Vec3::ZERO.with_x(10.0).with_z(1.0)
-        })
-        .with_interp(|start, end, t| arc_lerp_3d(*start, *end, t))
-        .play(s(1))
-        .compile();
-
-    let timeline = b.compile(track);
     commands.spawn((
-        motiongfx.add_timeline(timeline),
-        FixedRatePlayer::new(144),
+        BevyTimeline::new(track),
+        Player {
+            is_playing: false,
+            ..Player::recording(144)
+        },
     ));
 }
 

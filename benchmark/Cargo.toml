@@ -1,0 +1,44 @@
+[package]
+name = "benchmark"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lib]
+bench = false
+
+# Here and not in the crates they are of, whose own tests need all of
+# Bevy.
+[[bench]]
+name = "scene"
+harness = false
+
+[[bench]]
+name = "app"
+harness = false
+
+[dependencies]
+allocation-counter = "0.8"
+serde = { workspace = true, features = ["derive", "std"] }
+serde_json = { workspace = true, features = ["std"] }
+
+[target.'cfg(target_vendor = "apple")'.dependencies]
+libc = "0.2"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+perf-event = "0.4"
+
+[dev-dependencies]
+bevy_app = { workspace = true }
+bevy_asset = { workspace = true }
+bevy_ecs = { workspace = true }
+bevy_motiongfx = { workspace = true, features = ["std", "scene"] }
+bevy_time = { workspace = true }
+bevy_transform = { workspace = true }
+motiongfx = { workspace = true, features = ["std"] }
+motiongfx_scene = { workspace = true, features = ["std"] }
+
+[lints]
+workspace = true

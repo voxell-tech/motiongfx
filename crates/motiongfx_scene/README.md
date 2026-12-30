@@ -7,129 +7,143 @@
 [![CI](https://github.com/voxell-tech/motiongfx/workflows/CI/badge.svg)](https://github.com/voxell-tech/motiongfx/actions)
 [![Discord](https://img.shields.io/discord/442334985471655946.svg?label=&logo=discord&logoColor=ffffff&color=7389D8&labelColor=6A7EC2)](https://discord.gg/Mhnyp6VYEQ)
 
-**MotionGfx Scene** is a serializable scene and animation document for
+**MotionGfx Scene** is an animation as a document: people and agents
+write it, change it together while it plays, and it is played by
 [MotionGfx](https://crates.io/crates/motiongfx).
 
-A scene never names a concrete type. It refers to fields, ops, and
-values *by name*. A `SceneBackend` supplies the id and pool types, and
-a `SceneRegistry` supplies the code that turns those names back into
-typed lenses and `motiongfx` actions. The crate is split into the
-three layers below.
+- **Made to be written.** Fields, subjects and springs go by their
+  names, values are where they are used, and what is not said has a
+  sensible default. [`FORMAT.md`](FORMAT.md) says all of it on one
+  page, and is `motiongfx_scene::FORMAT` in the code: give it to an
+  agent.
+- **Made to be changed by several at once.** A scene is a map of small
+  values with no list in it, so changes to different things never get
+  in each other's way, whatever keeps the copies together.
+- **Always plays.** Any JSON object is a scene. What comes of two
+  changes can make no sense, such as a group inside itself, and so can
+  what somebody writes. Then the rest plays, and
+  [`SceneTimeline::problems`] says what does not and why. Nothing that
+  is in the file is lost: it is written back as it was.
+- **Plays on.** A [`SceneTimeline`] takes up a change where it is, and
+  touches only the clips that are different.
+- **Made of others.** A scene can play other scenes, on whatever they
+  are to move there: [`Scene::expanded`].
 
-## 1. Format
+With the feature `schemars` a [`Scene`] has a JSON Schema, for editors
+and for agents that are held to one.
 
-The format is plain data with no engine or backend attached. A
-`Scene<B>` has three parts:
+## Playing one
 
-- `stage` holds the value every animated field starts from, as one
-  `FieldSeed` (a `FieldRef` plus a value id) per subject field.
-- `animation` is a tree of `Block`s. Each block has a `Combinator`
-  (`Chain`, `All`, `Flow`) and children that are nested blocks, leaf
-  `Node::action(ActionCmd)`s, or `Node::draft` timing slots. A `Node`
-  can carry a `delay`.
-- `values` is the `ValuePool`, which holds every value an action or
-  seed refers to. They are addressed by id so the tree stays plain
-  data.
-
-The examples below use a toy backend with one `f32` column and a
-`Point` world, defined in
-[`docs/backend.rs`](docs/backend.rs).
-
-```rust
-# #[path = "docs/backend.rs"] mod _doc; use _doc::*;
-let mut values = Pool::default();
-
-let start = values.insert(0.0); // Point 0 starts at x = 0.0
-let target = values.insert(5.0); // and is driven to x = 5.0
-
-let scene: Scene<Toy> = Scene {
-    stage: Stage {
-        subjects: vec![Subject {
-            id: 0,
-            fields: vec![FieldSeed { field: field("x"), value: start }],
-        }],
-    },
-    animation: Block::chain(vec![Node::action(ActionCmd {
-        subject: 0,
-        field: field("x"),
-        op: Op::To,
-        value: target,
-        duration: ms(200),
-        ease: None,
-        interp: None,
-        name: None,
-    })]),
-    values,
-};
-```
-
-Because it is all data, a scene round-trips through serde:
+The app says once which fields scenes can move. A scene names its
+subjects by a [`SubjectName`], so that is what the world finds them by:
 
 ```rust
-# #[path = "docs/backend.rs"] mod _doc; use _doc::*;
-let scene = scene();
-let ron = ron::ser::to_string(&scene).unwrap();
-let back: Scene<Toy> = ron::de::from_str(&ron).unwrap();
-assert_eq!(scene, back);
+use motiongfx::prelude::*;
+use motiongfx_scene::prelude::*;
+
+#[derive(Clone)]
+struct Card { x: f32, opacity: f32 }
+
+struct World(Card);
+
+impl SubjectSource<SubjectName, Card> for World {
+    fn get_source(&self, id: SubjectName) -> Option<&Card> {
+        (&*id == "title").then_some(&self.0)
+    }
+
+    fn apply_source<R>(
+        &mut self,
+        id: SubjectName,
+        f: impl FnOnce(&mut Card) -> R,
+    ) -> Option<R> {
+        (&*id == "title").then(|| f(&mut self.0))
+    }
+}
+
+let mut registry = SceneRegistry::new();
+registry
+    // `additive` lets a scene say `by` as well as `to`.
+    .add_field("x", Field::new(path!(Card.x)).additive())
+    .add_field("opacity", Field::new(path!(Card.opacity)));
+
+let mut scene: Scene = serde_json::from_str(r#"{
+    "stage": { "title": { "opacity": 0 } },
+    "nodes": {
+        "intro": { "kind": "all" },
+        "fade": {
+            "kind": "act", "in": "intro", "order": "a",
+            "subject": "title", "field": "opacity", "to": 1,
+            "motion": { "secs": 1, "ease": "linear" }
+        }
+    }
+}"#).unwrap();
+
+let mut world = World(Card { x: 0.0, opacity: 1.0 });
+let mut timeline = SceneTimeline::new(&scene, &registry);
+let mut playhead = Playhead::new();
+timeline.apply(playhead.seek(ms(500)), &mut world);
+assert_eq!(world.0.opacity, 0.5);
+
+// Someone adds to it while it plays.
+let slide = Branch::act("title", "x").by(10).ease(1.0, "linear");
+let intro = Some("intro".into());
+scene.insert(intro, None, slide, &mut Ids::new(1)).unwrap();
+timeline.update(&scene, &registry);
+timeline.apply(&mut playhead, &mut world);
+assert_eq!(world.0.x, 5.0);
 ```
 
-## 2. Registry
+A mark can have an event for the app, such as a sound to play. Those
+that a playhead has reached are in [`SceneTimeline::marks_between`].
 
-`SceneRegistry<B>` is where the app registers its types before any
-scene is compiled. `register_field` binds a `FieldRef` (owner
-`"Point"`, path `".x"`) to a typed `Path`, and `register_op`
-binds an `OpId` to a closure that builds a `motiongfx` `Action<T>`.
+## Changing one
+
+[`Scene::apply`] makes an [`Edit`], which can come as JSON from
+anywhere. It returns the edit that takes it back, or says why it makes
+no sense:
 
 ```rust
-# #[path = "docs/backend.rs"] mod _doc; use _doc::*;
-let mut registry: SceneRegistry<Toy> = SceneRegistry::new();
-
-// "Point" + ".x" now resolves to a real lens.
-registry.register_field::<Point, f32>("Point".into(), path!(Point.x));
-
-// `Op::To` builds an action that ignores the previous value.
-registry.register_op::<f32, _>(Op::To, |value: &f32| {
-    let value = *value;
-    Box::new(move |_prev: &f32| value) as Box<dyn Action<f32>>
-});
+# use motiongfx_scene::prelude::*;
+# let mut scene = Scene::default();
+# let mut ids = Ids::new(1);
+let edit: Edit = serde_json::from_str(r#"{
+    "edit": "insert",
+    "node": { "kind": "act", "subject": "title", "field": "x" }
+}"#).unwrap();
+let refused = scene.apply(edit, &mut ids).unwrap_err();
+assert!(refused.to_string().ends_with("it has neither `to` nor `by`"));
 ```
 
-Ops are registered per value type, so one
-`register_op::<f32, _>(Op::To, ..)` serves `Point.x`, `Circle.radius`,
-and every other `f32` field.
+A session where several work at once keeps the scene in whatever it
+keeps everything else in: each property of each node is a value of its
+own. Give each of them [`Ids`] with a number of their own, so they
+never call two nodes the same.
 
-## 3. Runtime
+## Looking at one
 
-`Scene::compile` walks the block tree, resolves every `FieldRef` and
-`OpId` through the registry, and folds the blocks by their combinators
-into a `motiongfx::Timeline`. `Scene::stage` writes the seed values
-straight into the world, and `Timeline::bake_actions` then reads them
-as each track's starting point.
+[`Layout::outline`] is the scene as a text, with the time of
+everything and what is wrong. [`SceneTimeline::value_at`] is what a
+field is at any moment, without showing it. With these an agent can
+check its work without looking at a picture:
 
-```rust
-# #[path = "docs/backend.rs"] mod _doc; use _doc::*;
-let scene = scene();
-let scene_registry = registry(); // fields + the `To` op
-
-let mut runtime = Registry::new();
-let mut timeline = scene.compile(&scene_registry, &mut runtime).unwrap();
-
-let mut world = World::default();
-world.points.insert(0, Point::default());
-
-// Seed the world, then bake the starting values off it.
-scene.stage(&scene_registry, &mut world).unwrap();
-timeline.bake_actions(&runtime, &world);
-
-// Sample at t = 200ms: the action has run to completion.
-timeline.set_target_time(ms(200));
-timeline.queue_actions();
-timeline.sample_queued_actions(&runtime, &mut world);
-assert_eq!(world.points[&0].x, 5.0);
+```text
+   0.00 -   1.24  chain `intro`
+   0.00 -   0.40    act `title-in`: title opacity to 1, {"secs":0.4}
+   0.00 -   0.93    act `logo-in`, -0.4 s: logo x by 9, bouncy
+   0.93 -   1.43    pause `x7wk3m9q` "the logo goes here"
 ```
 
-An unregistered field or op returns a `CompileError` instead of
-panicking.
+[`Layout::outline`]: layout::Layout::outline
+[`SceneTimeline`]: timeline::SceneTimeline
+[`SceneTimeline::marks_between`]: timeline::SceneTimeline::marks_between
+[`SceneTimeline::problems`]: timeline::SceneTimeline::problems
+[`SceneTimeline::value_at`]: timeline::SceneTimeline::value_at
+[`SubjectName`]: names::SubjectName
+[`Scene::apply`]: scene::Scene::apply
+[`Scene::expanded`]: scene::Scene::expanded
+[`Scene`]: scene::Scene
+[`Edit`]: edit::Edit
+[`Ids`]: names::Ids
 
 ## Join the community!
 

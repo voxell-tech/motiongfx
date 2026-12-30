@@ -3,7 +3,6 @@ use core::f32::consts::FRAC_PI_2;
 use bevy::color::palettes;
 use bevy::prelude::*;
 use bevy_examples::timeline_movement;
-use bevy_motiongfx::BevyMotionGfxPlugin;
 use bevy_motiongfx::prelude::*;
 
 fn main() {
@@ -16,7 +15,6 @@ fn main() {
 
 fn spawn_timeline(
     mut commands: Commands,
-    mut motiongfx: ResMut<MotionGfxManager>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
@@ -34,22 +32,14 @@ fn spawn_timeline(
         .id();
 
     // Build the timeline.
-    let mut b = motiongfx.create_builder();
+    let to_the_right = Vec3::new(10.0, 0.0, 1.0);
+    let track =
+        act(cube_id, path!(Transform.translation), by(to_the_right))
+            .with_interp(|start, end, t| arc_lerp_3d(*start, *end, t))
+            .with_ease(ease::cubic::ease_in_out)
+            .play(s(1));
 
-    let track = b
-        .act_builder(cube_id, path!(Transform.translation), |x| {
-            x + Vec3::ZERO.with_x(10.0).with_z(1.0)
-        })
-        .with_interp(|start, end, t| arc_lerp_3d(*start, *end, t))
-        .with_ease(ease::cubic::ease_in_out)
-        .play(s(1))
-        .compile();
-
-    let timeline = b.compile(track);
-    commands.spawn((
-        motiongfx.add_timeline(timeline),
-        RealtimePlayer::new().with_playing(true),
-    ));
+    commands.spawn(BevyTimeline::new(track));
 }
 
 fn setup(mut commands: Commands) {

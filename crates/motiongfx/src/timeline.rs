@@ -1,565 +1,571 @@
-use core::cmp::Ordering;
-use core::marker::PhantomData;
-use core::time::Duration;
+//! What every field is at every moment, open to changes at any time.
 
 use alloc::boxed::Box;
-use field_path::path::Path;
-use hashbrown::{DefaultHashBuilder, HashMap};
-use indexmap::IndexMap;
-use motiongfx_interp::interpolation::Interpolation;
+use alloc::string::String;
+use alloc::vec::Vec;
+use core::any::{Any, TypeId};
+use core::sync::atomic::{AtomicUsize, Ordering};
+use core::time::Duration;
+
+use field_path::field::UntypedField;
+use hashbrown::HashMap;
 
 use crate::ThreadSafe;
-use crate::action::{
-    Action, ActionBuilder, ActionId, ActionKey, ActionTable,
-    InterpActionBuilder, SampleMode,
-};
-use crate::pipeline::bake::{BakeClipCtx, BakeScratch};
-use crate::pipeline::sample::SampleCtx;
-use crate::pipeline::{PipelineKey, Range};
-use crate::registry::Registry;
+use crate::clip::{Clip, ClipId, Motion};
+use crate::fragment::Fragment;
+use crate::playhead::{Memory, Moment, Playhead, Seen, Shown};
+use crate::store::{Info, Location, SourceStore, Store};
 use crate::subject::SubjectId;
-use crate::track::{Track, TrackList};
 use crate::world::SubjectSource;
 
+/// A named moment.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Marker {
+    pub at: Duration,
+    pub name: Option<String>,
+    /// Whether a [`Playhead`] rests here: it ends a section.
+    pub is_stop: bool,
+}
+
+/// A clip on a [`Timeline`].
+#[derive(Clone, Copy, Debug)]
+pub struct PlacedClip {
+    pub id: ClipId,
+    pub clip: Clip,
+    /// Of two clips that start together, the one with the higher
+    /// order takes over from the other.
+    pub order: u64,
+    pub field: UntypedField,
+    /// When a later clip takes its whole field over, if that is
+    /// before this one is done. For a clip on `position.x` that can
+    /// be one on `position` as well. Of a clip on `position`, one on
+    /// `position.x` takes over only that part, which is not told
+    /// here: the rest of it goes on.
+    pub taken_over_at: Option<Duration>,
+}
+
+impl From<Info> for PlacedClip {
+    fn from(info: Info) -> Self {
+        Self {
+            id: info.id,
+            clip: info.clip,
+            order: info.order,
+            field: info.field,
+            taken_over_at: info.taken_over_at,
+        }
+    }
+}
+
+/// What every animated field of a world is, at every moment.
+///
+/// - **It is a function of time.** What it writes at a moment depends
+///   on its clips and on that moment, and on nothing that was shown
+///   before. Every viewer sees the same, wherever they came from.
+/// - **It is always open.** Clips are added, moved and removed while
+///   it plays, and only what a change has an effect on is worked out
+///   again.
+/// - **A clip has its field until the next one starts.** That one
+///   takes over from where the field is, at the speed it has
+///   ([`Motion`]). A field and its parts are one in this: a clip on
+///   `position` takes `position.x` over, and the other way around.
+///
+/// The value of a field before anything moved it is the timeline's
+/// own copy ([`Self::capture`]): a clip can be added to a world that
+/// the timeline is moving already.
 pub struct Timeline<W> {
-    action_table: ActionTable,
-    /// Track length is guaranteed to be at least 1 by construction.
-    /// See [`TimelineBuilder::compile()`].
-    tracks: Box<[Track]>,
-    /// Fields to sample this frame, deduped per field and ordered so
-    /// overlapping writes to aliasing memory resolve deterministically.
-    queue: IndexMap<ActionKey, QueuedSample, DefaultHashBuilder>,
-    /// The current time of the current track.
-    curr_time: Duration,
-    /// The target time of the target track.
-    target_time: Duration,
-    /// The index of the current track.
-    curr_index: usize,
-    /// The index of the target track.
-    target_index: usize,
-    _marker: PhantomData<fn() -> W>,
+    stores: Vec<(TypeId, Box<dyn Store<W>>)>,
+    locations: HashMap<ClipId, Location>,
+    /// By time.
+    markers: Vec<Marker>,
+    next_id: u64,
+    /// Another one for every timeline.
+    pub(crate) nr: usize,
+    revision: u64,
+    is_dirty: bool,
+    /// Whether the world had no source yet for one of its subjects.
+    is_missing_sources: bool,
+    /// The end of the last pause that was added after clips.
+    reserved: Duration,
+    /// [`Self::duration`], while nothing has changed.
+    end: Option<Duration>,
 }
 
-/// A track switch only ever samples a sequence's first or last clip,
-/// never mid-clip.
-#[derive(Clone, Copy)]
-enum BoundaryMode {
-    Start,
-    End,
-}
-
-impl From<BoundaryMode> for SampleMode {
-    fn from(mode: BoundaryMode) -> Self {
-        match mode {
-            BoundaryMode::Start => Self::Start,
-            BoundaryMode::End => Self::End,
-        }
+impl<W: 'static> Default for Timeline<W> {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
-/// One field's resolved sample for the current frame.
-#[derive(Debug, Clone, Copy)]
-struct QueuedSample {
-    id: ActionId,
-    mode: SampleMode,
-    /// The instant this sample represents.
-    ///
-    /// The clip's start for [`SampleMode::Start`] or end for
-    /// [`SampleMode::End`], the playhead itself for
-    /// [`SampleMode::Interp`].
-    keyframe: Duration,
+impl<W: 'static> From<Fragment<W>> for Timeline<W> {
+    fn from(fragment: Fragment<W>) -> Self {
+        let mut timeline = Self::new();
+        timeline.insert(Duration::ZERO, fragment);
+        timeline
+    }
 }
 
+/// Changes.
 impl<W: 'static> Timeline<W> {
-    /// Bakes every clip's [`Segment`](crate::action::Segment). Clips
-    /// are visited in start-time order over a per-track working copy
-    /// of each source, so an action composes on top of every earlier
-    /// one.
-    pub fn bake_actions(
-        &mut self,
-        registry: &Registry,
-        subject_world: &W,
-    ) {
-        for track in self.tracks.iter() {
-            let mut scratch = BakeScratch::default();
-
-            for clip in track.bake_clips() {
-                let Some(key) =
-                    self.action_table.key(&clip.id).copied()
-                else {
-                    continue;
-                };
-                let pkey = PipelineKey::from_action_key::<W>(key);
-                let ok = registry.pipeline.bake_clip(
-                    &pkey,
-                    BakeClipCtx {
-                        world: subject_world,
-                        subject: *key.subject_id(),
-                        field: *key.field(),
-                        action_id: clip.id,
-                        scratch: &mut scratch,
-                        action_table: &mut self.action_table,
-                        lens_registry: &registry.lens,
-                    },
-                );
-                debug_assert!(
-                    ok,
-                    "pipeline not found for key {pkey:?}"
-                );
-            }
+    pub fn new() -> Self {
+        static COUNT: AtomicUsize = AtomicUsize::new(0);
+        Self {
+            stores: Vec::new(),
+            locations: HashMap::default(),
+            markers: Vec::new(),
+            next_id: 0,
+            nr: COUNT.fetch_add(1, Ordering::Relaxed),
+            revision: 0,
+            is_dirty: false,
+            is_missing_sources: false,
+            reserved: Duration::ZERO,
+            end: None,
         }
     }
 
-    /// Determines which actions are active at the current target time
-    /// and marks them for sampling.
+    /// One fragment after another, with a stop between each two.
+    pub fn from_sections(
+        sections: impl IntoIterator<Item = Fragment<W>>,
+    ) -> Self {
+        let mut timeline = Self::new();
+        for (nr, section) in sections.into_iter().enumerate() {
+            let at = timeline.duration();
+            if nr > 0 {
+                timeline.add_marker(Marker {
+                    at,
+                    name: None,
+                    is_stop: true,
+                });
+            }
+            timeline.insert(at, section);
+        }
+        timeline
+    }
+
+    /// Adds the clips of `fragment`, with their times counted from
+    /// `at`. Returns their ids, in the fragment's order.
+    pub fn insert(
+        &mut self,
+        at: Duration,
+        fragment: Fragment<W>,
+    ) -> Vec<ClipId> {
+        let duration = at.saturating_add(fragment.duration());
+        let mut end = Duration::ZERO;
+        self.changed();
+        self.locations.reserve(fragment.clips.len());
+        let clips = fragment.clips.into_iter();
+        let ids = clips.map(|(mut clip, body)| {
+            clip.start = clip.start.saturating_add(at);
+            clip.stops_at =
+                clip.stops_at.map(|time| time.saturating_add(at));
+            end = end.max(clip.end_of_one_round());
+            let id = ClipId(self.next_id);
+            self.next_id += 1;
+            let location = body.place(self, id, id.0, clip);
+            self.locations.insert(id, location);
+            id
+        });
+        let ids = ids.collect();
+        if duration > end {
+            self.reserved = self.reserved.max(duration);
+        }
+        ids
+    }
+
+    /// Whether there was one. Its field is then what it was before
+    /// that clip, or what an earlier one makes of it. A pause that was
+    /// added after it stays ([`Self::set_least_duration`]).
+    pub fn remove(&mut self, id: ClipId) -> bool {
+        let Some(location) = self.locations.remove(&id) else {
+            return false;
+        };
+        self.changed();
+        self.stores[location.store as usize].1.remove(location, id);
+        true
+    }
+
+    fn edit(
+        &mut self,
+        id: ClipId,
+        mut edit: impl FnMut(&mut Clip),
+    ) -> bool {
+        let Some(&location) = self.locations.get(&id) else {
+            return false;
+        };
+        self.changed();
+        let store = &mut self.stores[location.store as usize].1;
+        store.edit(location, id, &mut edit);
+        true
+    }
+
+    /// Lets a clip start at another time.
+    pub fn move_to(&mut self, id: ClipId, start: Duration) -> bool {
+        self.edit(id, |clip| clip.start = start)
+    }
+
+    pub fn set_motion(&mut self, id: ClipId, motion: Motion) -> bool {
+        self.edit(id, |clip| clip.motion = motion)
+    }
+
+    /// Lets it hold the value it has at `at`, from then on.
+    pub fn stop(&mut self, id: ClipId, at: Duration) -> bool {
+        self.edit(id, |clip| clip.stops_at = Some(at))
+    }
+
+    /// Which of two clips that start together takes over from the
+    /// other: the one with the higher order. By itself it is the one
+    /// that was added later.
+    pub fn set_order(&mut self, id: ClipId, to: u64) -> bool {
+        let Some(&location) = self.locations.get(&id) else {
+            return false;
+        };
+        self.changed();
+        let store = &mut self.stores[location.store as usize].1;
+        store.set_order(location, id, to);
+        true
+    }
+
+    /// Removes every clip that starts after `at`: what was planned
+    /// and has not happened. What runs then goes on to its end.
+    /// Returns the ids.
+    pub fn remove_after(&mut self, at: Duration) -> Vec<ClipId> {
+        let mut removed = Vec::new();
+        for (_, store) in &mut self.stores {
+            store.remove_after(at, &mut removed);
+        }
+        self.reserved = self.reserved.min(at);
+        self.markers.retain(|marker| marker.at <= at);
+        self.is_dirty |= !removed.is_empty();
+        self.drop_locations(&removed);
+        removed
+    }
+
+    /// Lets everything that runs at `at` hold the value it has then.
+    pub fn stop_running(&mut self, at: Duration) {
+        self.changed();
+        for (_, store) in &mut self.stores {
+            store.stop_running(at);
+        }
+    }
+
+    /// Drops the clips that have no part in any moment from `at` on,
+    /// so a timeline that goes on for hours stays as small as what
+    /// moves in it. What they made of their fields stays, and what
+    /// took over from them keeps the value and the speed that it
+    /// started with. Returns their ids; the moments before `at` are
+    /// lost.
+    pub fn forget_before(&mut self, at: Duration) -> Vec<ClipId> {
+        self.bake();
+        self.reserved = self.reserved.max(at.min(self.duration()));
+        let mut forgotten = Vec::new();
+        for (_, store) in &mut self.stores {
+            store.forget_before(at, &mut forgotten);
+        }
+        self.drop_locations(&forgotten);
+        forgotten
+    }
+
+    /// Like [`Self::forget_before`], for a world that other things
+    /// move too: also lets go of every subject that is at rest from
+    /// `at` on, or gone from `world`. One that something moves later
+    /// goes from what `world` made of it.
     ///
-    /// This step is intentionally separate from
-    /// [`Self::sample_queued_actions`] so that multiple timelines can
-    /// queue concurrently. Queuing only requires `&mut self`, whereas
-    /// sampling requires `&mut W`, which would prevent parallel
-    /// execution across timelines sharing the same world.
-    pub fn queue_actions(&mut self) {
-        if self.tracks.is_empty() {
+    /// A world that is made anew then lacks what they had become.
+    pub fn release(
+        &mut self,
+        at: Duration,
+        world: &W,
+    ) -> Vec<ClipId> {
+        self.capture(world);
+        self.bake();
+        self.reserved = self.reserved.max(at.min(self.duration()));
+        let mut released = Vec::new();
+        for (_, store) in &mut self.stores {
+            self.is_missing_sources |=
+                store.release(at, world, &mut released);
+        }
+        self.drop_locations(&released);
+        released
+    }
+
+    /// Drops a subject with all its clips, once its world has.
+    pub fn remove_subject<I, S>(&mut self, id: &I) -> Vec<ClipId>
+    where
+        W: SubjectSource<I, S>,
+        I: SubjectId,
+        S: Clone + ThreadSafe,
+    {
+        let removed = self.store::<I, S>().1.remove_subject(id);
+        self.drop_locations(&removed);
+        removed
+    }
+
+    /// No change by itself: what the others make of their fields is
+    /// what it was.
+    fn drop_locations(&mut self, ids: &[ClipId]) {
+        for id in ids {
+            self.locations.remove(id);
+        }
+        self.end = None;
+    }
+
+    fn changed(&mut self) {
+        self.is_dirty = true;
+        self.end = None;
+    }
+
+    /// Lets it last until `until`, with a pause after what is done
+    /// before that. Instead of the pauses that were added with clips.
+    pub fn set_least_duration(&mut self, until: Duration) {
+        self.end = None;
+        self.reserved = until;
+    }
+
+    pub fn add_marker(&mut self, marker: Marker) {
+        self.end = None;
+        let at = self
+            .markers
+            .partition_point(|other| other.at <= marker.at);
+        self.markers.insert(at, marker);
+    }
+
+    pub fn clear_markers(&mut self) {
+        self.end = None;
+        self.markers.clear();
+    }
+
+    /// The store of a kind of subject, which is made if there is none.
+    pub(crate) fn store<I, S>(
+        &mut self,
+    ) -> (usize, &mut SourceStore<I, S>)
+    where
+        W: SubjectSource<I, S>,
+        I: SubjectId,
+        S: Clone + ThreadSafe,
+    {
+        let kind = TypeId::of::<SourceStore<I, S>>();
+        let nr = self.stores.iter().position(|(id, _)| *id == kind);
+        let nr = nr.unwrap_or_else(|| {
+            let store = Box::new(SourceStore::<I, S>::default());
+            self.stores.push((kind, store));
+            self.stores.len() - 1
+        });
+        let store: &mut dyn Any = &mut *self.stores[nr].1;
+        let store = store.downcast_mut();
+        (nr, store.expect("the store of its types"))
+    }
+}
+
+/// Playing.
+impl<W: 'static> Timeline<W> {
+    /// Writes into `world` what every field is where `playhead` is.
+    /// Fields that nothing has moved since the last time are left
+    /// alone, so they are free for something else once their clips are
+    /// done. A subject that `world` does not have is written once it
+    /// does.
+    pub fn apply(&mut self, playhead: &mut Playhead, world: &mut W) {
+        self.capture(world);
+        self.bake();
+        self.sample(playhead, world);
+    }
+
+    /// The first of the steps of [`Self::apply`]: copies the sources
+    /// of new subjects, which is what their fields are before anything
+    /// moves them. One that `world` does not have yet is looked for
+    /// again the next time.
+    pub fn capture(&mut self, world: &W) {
+        if !self.is_dirty && !self.is_missing_sources {
             return;
         }
-
-        self.queue.clear();
-        // Current time will change if the track index changes.
-        let mut curr_time = self.curr_time();
-
-        // Handle index changes.
-        if self.target_index() != self.curr_index() {
-            let (boundary, track_range) = if self.target_index()
-                > self.curr_index()
-            {
-                // From the start.
-                curr_time = Duration::ZERO;
-                (
-                    BoundaryMode::End,
-                    self.curr_index()..self.target_index(),
-                )
-            } else {
-                // From the end.
-                curr_time = self.tracks[self.target_index].duration();
-                (
-                    BoundaryMode::Start,
-                    (self.target_index() + 1)
-                        ..(self.curr_index() + 1),
-                )
-            };
-
-            for i in track_range {
-                for (key, span) in self.tracks[i].sequences_spans() {
-                    if span.len == 0 {
-                        continue;
-                    }
-
-                    let clips = self.tracks[i].clips(*span);
-
-                    let entry = match boundary {
-                        BoundaryMode::Start => {
-                            clips.first().map(|c| (c, c.start))
-                        }
-                        BoundaryMode::End => {
-                            clips.last().map(|c| (c, c.end()))
-                        }
-                    };
-                    let Some((clip, keyframe)) = entry else {
-                        continue;
-                    };
-
-                    self.queue.insert(
-                        *key,
-                        QueuedSample {
-                            id: clip.id,
-                            mode: boundary.into(),
-                            keyframe,
-                        },
-                    );
-                }
-            }
-
-            self.curr_index = self.target_index;
+        self.is_missing_sources = false;
+        for (_, store) in &mut self.stores {
+            let captured = store.capture(world);
+            self.is_dirty |= captured.is_new;
+            self.is_missing_sources |= captured.is_missing;
         }
+    }
 
-        let time_range = Range {
-            start: curr_time.min(self.target_time()),
-            end: curr_time.max(self.target_time()),
-        };
+    /// The second step: works out the values of the clips that a
+    /// change had an effect on. Does nothing if there was none.
+    pub fn bake(&mut self) {
+        if !self.is_dirty {
+            return;
+        }
+        self.is_dirty = false;
+        self.revision += 1;
+        for (_, store) in &mut self.stores {
+            store.bake(self.revision);
+        }
+        self.end = Some(self.duration());
+    }
 
-        for (key, span) in
-            self.tracks[self.curr_index].sequences_spans()
+    /// The last step. Does not change the timeline, so several worlds
+    /// can be written from it, each with a playhead of its own.
+    pub fn sample(&self, playhead: &mut Playhead, world: &mut W) {
+        let at = playhead.moment();
+        let seen = playhead.seen;
+        let seen = seen.filter(|seen| seen.timeline == self.nr);
+        let Memory { shown, writes } = &mut playhead.memory;
+        if seen.is_some_and(|seen| {
+            seen.at == at && seen.revision == self.revision
+        }) && shown.iter().all(|shown| shown.missed.is_empty())
         {
-            if span.len == 0 {
-                continue;
-            }
-
-            let clips = self.tracks[self.curr_index].clips(*span);
-
-            let (Some(first), Some(last)) =
-                (clips.first(), clips.last())
-            else {
-                continue;
-            };
-            let clips_range = Range {
-                start: first.start,
-                end: last.end(),
-            };
-
-            if !time_range.overlap(&clips_range) {
-                continue;
-            }
-
-            // If the returned `index` is `Ok`, the target time is
-            // within `span[index]`.
-            //
-            // If the returned `index` is `Err`, the target time is
-            // before the sequence if `index == 0`, otherwise,
-            // after `span[index - 1]`
-            let index = clips.binary_search_by(|clip| {
-                if self.target_time() < clip.start {
-                    Ordering::Greater
-                } else if self.target_time() > clip.end() {
-                    Ordering::Less
-                } else {
-                    Ordering::Equal
-                }
-            });
-
-            match index {
-                // `target_time` is within a segment.
-                Ok(index) => {
-                    let clip = &clips[index];
-
-                    self.queue.insert(
-                        *key,
-                        QueuedSample {
-                            id: clip.id,
-                            mode: SampleMode::Interp(
-                                clip.progress(self.target_time),
-                            ),
-                            keyframe: self.target_time,
-                        },
-                    );
-                }
-                // `target_time` is out of bounds.
-                Err(index) => {
-                    let clip = &clips[index.saturating_sub(1)];
-
-                    // Target time before the sequence -> Start,
-                    // otherwise it is past `index - 1` -> End (the
-                    // saturating sub above handles the indexing).
-                    let (sample_mode, keyframe) = if index == 0 {
-                        (SampleMode::Start, clip.start)
-                    } else {
-                        (SampleMode::End, clip.end())
-                    };
-
-                    self.queue.insert(
-                        *key,
-                        QueuedSample {
-                            id: clip.id,
-                            mode: sample_mode,
-                            keyframe,
-                        },
-                    );
-                }
-            }
+            return;
         }
-
-        // Farthest keyframe first, closest last, so overlapping
-        // writes to aliasing memory land on the value nearest the
-        // playhead every frame. `Interp` sits exactly on the playhead
-        // (distance zero), so it always sorts last on its own.
-        let target_time = self.target_time;
-        self.queue.sort_unstable_by(|_, a, _, b| {
-            target_time
-                .abs_diff(b.keyframe)
-                .cmp(&target_time.abs_diff(a.keyframe))
+        shown.resize_with(self.stores.len(), Shown::default);
+        for ((_, store), shown) in self.stores.iter().zip(shown) {
+            store.sample(seen, at, world, shown, writes);
+        }
+        playhead.seen = Some(Seen {
+            at,
+            timeline: self.nr,
+            revision: self.revision,
         });
-
-        self.curr_time = self.target_time;
     }
 
-    /// Writes every sample marked by [`Self::queue_actions`] into the
-    /// world.
-    pub fn sample_queued_actions(
+    /// The place of a subject in each store.
+    pub(crate) fn places<I: SubjectId>(
         &self,
-        registry: &Registry,
-        subject_world: &mut W,
-    ) {
-        for (key, queued) in &self.queue {
-            let pkey = PipelineKey::from_action_key::<W>(*key);
-            let ok = registry.pipeline.sample(
-                &pkey,
-                SampleCtx {
-                    world: subject_world,
-                    action_table: &self.action_table,
-                    lens_registry: &registry.lens,
-                    samples: &[(queued.id, queued.mode)],
-                },
-            );
-            debug_assert!(ok, "pipeline not found for key {pkey:?}");
-        }
-    }
-}
-
-// Getter methods.
-impl<W> Timeline<W> {
-    /// Returns the current playback time.
-    #[inline]
-    pub fn curr_time(&self) -> Duration {
-        self.curr_time
+        id: &I,
+    ) -> impl Iterator<Item = Option<usize>> {
+        self.stores.iter().map(|(_, store)| store.place_of(id))
     }
 
-    /// Returns the target playback time.
-    #[inline]
-    pub fn target_time(&self) -> Duration {
-        self.target_time
-    }
-
-    /// Returns the current track index.
-    #[inline]
-    pub fn curr_index(&self) -> usize {
-        self.curr_index
-    }
-
-    /// Returns the target track index.
-    #[inline]
-    pub fn target_index(&self) -> usize {
-        self.target_index
-    }
-
-    /// Returns a reference slice to all tracks.
-    #[inline]
-    pub fn tracks(&self) -> &[Track] {
-        &self.tracks
-    }
-
-    /// Every clip dropped across the tracks to resolve overlapping
-    /// actions on aliasing field paths.
-    #[cfg(feature = "diagnostics")]
-    pub fn conflicts(
-        &self,
-    ) -> impl Iterator<Item = &crate::track::FieldConflict> {
-        self.tracks.iter().flat_map(Track::conflicts)
-    }
-
-    /// Returns a reference to the current playing track.
-    #[inline]
-    pub fn curr_track(&self) -> &Track {
-        // SAFETY: Track length is guaranteed to be at least 1.
-        &self.tracks[self.curr_index]
-    }
-
-    /// Get the index of the last track. This is essentially the largest
-    /// index you can provide in [`Timeline::set_target_track`].
-    #[inline]
-    pub fn last_track_index(&self) -> usize {
-        // SAFETY: Track length is guaranteed to be at least 1.
-        self.tracks.len() - 1
-    }
-
-    /// Returns `true` if the current track is the last track.
-    #[inline]
-    pub fn is_last_track(&self) -> bool {
-        self.curr_index == self.last_track_index()
-    }
-
-    /// Has [`Self::curr_time()`] reached the end of the track at
-    /// [`Self::curr_index()`]?
-    #[inline]
-    pub fn is_track_end(&self) -> bool {
-        // SAFETY: Track length is guaranteed to be at least 1.
-        self.curr_time >= self.tracks[self.curr_index()].duration()
-    }
-
-    /// Is [`Self::is_last_track()`] and [`Self::is_track_end()`].
-    #[inline]
-    pub fn is_complete(&self) -> bool {
-        self.is_last_track() && self.is_track_end()
-    }
-}
-
-// Setter methods.
-impl<W> Timeline<W> {
-    /// Set the target time of the target track, clamping the value
-    /// within \[0.0..=track.duration\]
-    pub fn set_target_time(
-        &mut self,
-        target_time: Duration,
-    ) -> &mut Self {
-        let duration = self.tracks[self.target_index].duration();
-
-        self.target_time = target_time.min(duration);
-        self
-    }
-
-    /// Steps forward, clamping at the track's end.
-    pub fn advance_time(&mut self, time: Duration) -> &mut Self {
-        let target_time = self.target_time.saturating_add(time);
-
-        self.set_target_time(target_time)
-    }
-
-    /// Steps backward, saturating at [`Duration::ZERO`].
-    ///
-    /// [`Duration`] carries no sign, hence a separate method.
-    pub fn rewind_time(&mut self, time: Duration) -> &mut Self {
-        let target_time = self.target_time.saturating_sub(time);
-
-        self.set_target_time(target_time)
-    }
-
-    /// Set the target track index, clamping the value within
-    /// \[0..=track_count - 1\].
-    pub fn set_target_track(
-        &mut self,
-        target_index: usize,
-    ) -> &mut Self {
-        let max_index = self.last_track_index();
-
-        self.target_index = target_index.clamp(0, max_index);
-        self
-    }
-}
-
-pub struct TimelineBuilder<'a, W> {
-    registry: &'a mut Registry,
-    action_table: ActionTable,
-    pipeline_counts: HashMap<PipelineKey, u32>,
-    _marker: PhantomData<fn() -> W>,
-}
-
-impl<'a, W: 'static> TimelineBuilder<'a, W> {
-    /// Creates an empty timeline builder.
-    pub fn new(registry: &'a mut Registry) -> Self {
-        Self {
-            registry,
-            action_table: ActionTable::new(),
-            pipeline_counts: HashMap::new(),
-            _marker: PhantomData,
-        }
-    }
-
-    /// Access the underlying runtime registry (needed by the scene
-    /// compile step to look up typed lenses).
-    pub fn registry(&self) -> &Registry {
-        self.registry
-    }
-
-    /// Add an [`Action`] with interpolation using
-    /// [`Interpolation::interp`].
-    pub fn act<I, S, T, M>(
-        &mut self,
-        target: I,
-        path: Path<S, T>,
-        action: impl Action<T>,
-    ) -> InterpActionBuilder<'_, T>
+    /// Takes `source` for what a subject is before anything moves it.
+    /// Returns whether the timeline has that subject.
+    pub fn set_baseline<I, S>(&mut self, id: &I, source: S) -> bool
     where
-        W: SubjectSource<I, S> + 'static,
+        W: SubjectSource<I, S>,
         I: SubjectId,
         S: Clone + ThreadSafe,
-        T: Interpolation<M> + Clone + ThreadSafe,
     {
-        self.act_builder(target, path, action)
-            .with_interp(T::interp)
+        self.changed();
+        self.store::<I, S>().1.set_baseline(id, source)
     }
 
-    /// Add an [`Action`] using step interpolation.
-    pub fn act_step<I, S, T>(
+    /// A subject's source as the timeline makes it at `at`, without a
+    /// world. `None` for one it does not have, and before it was
+    /// [captured](Self::capture).
+    pub fn source_at<I, S>(
         &mut self,
-        target: I,
-        path: Path<S, T>,
-        action: impl Action<T>,
-    ) -> InterpActionBuilder<'_, T>
+        id: &I,
+        at: impl Into<Moment>,
+    ) -> Option<S>
     where
-        W: SubjectSource<I, S> + 'static,
+        W: SubjectSource<I, S>,
         I: SubjectId,
         S: Clone + ThreadSafe,
-        T: Clone + ThreadSafe,
     {
-        self.act_builder(target, path, action).with_interp(
-            |a, b, t| {
-                if t < 1.0 { a.clone() } else { b.clone() }
-            },
-        )
-    }
-
-    /// Add an [`Action`] without interpolation, returning an
-    /// [`ActionBuilder`] for manual configuration.
-    pub fn act_builder<I, S, T>(
-        &mut self,
-        target: I,
-        path: Path<S, T>,
-        action: impl Action<T>,
-    ) -> ActionBuilder<'_, T>
-    where
-        W: SubjectSource<I, S> + 'static,
-        I: SubjectId,
-        S: Clone + ThreadSafe,
-        T: Clone + ThreadSafe,
-    {
-        let field = path.field;
-        self.registry.register::<W, I, S, T>(path);
-        let key = PipelineKey::new::<W, I, S, T>();
-
-        match self.pipeline_counts.get_mut(&key) {
-            Some(count) => *count += 1,
-            None => {
-                self.pipeline_counts.insert(key, 1);
-            }
-        }
-
-        self.action_table.add(target, field, action)
-    }
-
-    /// Remove an [`Action`].
-    pub fn unact(&mut self, id: ActionId) -> bool {
-        if let Some(key) = self.action_table.remove(id) {
-            let pipeline_key = PipelineKey::from_action_key::<W>(key);
-
-            let count = self
-                .pipeline_counts
-                .get_mut(&pipeline_key)
-                .unwrap_or_else(|| {
-                    panic!(
-                        "Field counts not registered for {:?}!",
-                        key.field()
-                    )
-                });
-
-            *count -= 1;
-            if *count == 0 {
-                self.pipeline_counts.remove(&pipeline_key);
-            }
-
-            return true;
-        }
-
-        false
-    }
-
-    /// Compile into a [`Timeline`].
-    pub fn compile(
-        self,
-        tracks: impl Into<TrackList>,
-    ) -> Timeline<W> {
-        // `pipeline_counts` is builder-only; baking resolves a
-        // pipeline per clip.
-        Timeline {
-            action_table: self.action_table,
-            tracks: tracks.into().into_boxed_slice(),
-            queue: IndexMap::default(),
-            curr_time: Duration::ZERO,
-            target_time: Duration::ZERO,
-            curr_index: 0,
-            target_index: 0,
-            _marker: PhantomData,
-        }
+        self.bake();
+        self.store::<I, S>().1.source_at(id, at.into())
     }
 }
 
-// TODO: Write some unit tests.
+/// What is on it.
+impl<W: 'static> Timeline<W> {
+    /// The end of the last clip that is there, or of a pause that was
+    /// added after one. Clips that repeat until something takes over
+    /// count once.
+    pub fn duration(&self) -> Duration {
+        self.end.unwrap_or_else(|| {
+            let ends = self.stores.iter().map(|(_, s)| s.end());
+            let marker = self.markers.last().map(|marker| marker.at);
+            ends.chain(marker)
+                .fold(self.reserved, |last, end| last.max(end))
+        })
+    }
+
+    /// Whether nothing runs at `at` or starts after it.
+    pub fn is_at_rest_from(&self, at: Duration) -> bool {
+        self.stores.iter().all(|(_, s)| s.is_at_rest_from(at))
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.locations.is_empty()
+    }
+
+    pub fn clip(&self, id: ClipId) -> Option<PlacedClip> {
+        let location = *self.locations.get(&id)?;
+        let store = &self.stores[location.store as usize].1;
+        store.info(location, id).map(PlacedClip::from)
+    }
+
+    /// Every clip, by when it starts.
+    pub fn clips(&self) -> Vec<PlacedClip> {
+        let mut clips = Vec::<PlacedClip>::new();
+        for (_, store) in &self.stores {
+            store.for_each(&mut |info| clips.push(info.into()));
+        }
+        clips.sort_unstable_by_key(|placed| {
+            (placed.clip.start, placed.order, placed.id)
+        });
+        clips
+    }
+
+    /// By time.
+    pub fn markers(&self) -> &[Marker] {
+        &self.markers
+    }
+
+    /// Where playheads rest, by time.
+    pub fn stops(&self) -> impl Iterator<Item = Duration> + '_ {
+        self.markers
+            .iter()
+            .filter(|marker| marker.is_stop)
+            .map(|marker| marker.at)
+    }
+
+    /// Where a section starts and ends. Sections are what is between
+    /// two stops.
+    pub fn section(&self, nr: usize) -> (Duration, Duration) {
+        let mut stops = self.stops().skip(nr.saturating_sub(1));
+        let start = if nr == 0 {
+            Some(Duration::ZERO)
+        } else {
+            stops.next()
+        };
+        let end = self.duration();
+        (start.unwrap_or(end), stops.next().unwrap_or(end))
+    }
+}
+
 #[cfg(test)]
-mod tests {}
+mod tests {
+    use super::*;
+    use crate::prelude::*;
+
+    type World = Vec<f32>;
+
+    impl SubjectSource<usize, f32> for World {
+        fn get_source(&self, id: usize) -> Option<&f32> {
+            self.get(id)
+        }
+
+        fn apply_source<R>(
+            &mut self,
+            id: usize,
+            f: impl FnOnce(&mut f32) -> R,
+        ) -> Option<R> {
+            self.get_mut(id).map(f)
+        }
+    }
+
+    /// Or a live timeline would never have a frame without one.
+    #[test]
+    fn what_is_forgotten_is_no_change() {
+        let mut world = World::from([0.0, 0.0]);
+        let to_one = |id: usize| act(id, path!(f32), to(1.0));
+        let clips = [to_one(0).play(s(1)), to_one(1).play(s(2))];
+        let mut timeline = Timeline::from(clips.ord_all());
+        let mut playhead = Playhead::new();
+        timeline.apply(playhead.seek(ms(1500)), &mut world);
+
+        let revision = timeline.revision;
+        assert_eq!(timeline.forget_before(ms(1100)).len(), 1);
+        assert_eq!(timeline.remove_after(ms(1500)).len(), 0);
+        assert_eq!(timeline.release(ms(1500), &world).len(), 0);
+        timeline.apply(&mut playhead, &mut world);
+        assert_eq!(timeline.revision, revision);
+        assert_eq!(world, [1.0, 0.75]);
+        assert_eq!(timeline.duration(), s(2));
+    }
+}

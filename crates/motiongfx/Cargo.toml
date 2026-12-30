@@ -10,28 +10,32 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 
+[lib]
+bench = false
+
+# See "Performance" in the README of the repository.
+[[bench]]
+name = "timeline"
+harness = false
+
 [dependencies]
 motiongfx_interp = { workspace = true, default-features = false }
 field_path = { workspace = true }
-typarena = { workspace = true }
-nonempty = { workspace = true }
 hashbrown = { workspace = true, features = ["default-hasher"] }
-indexmap = { workspace = true }
-tracing = { workspace = true, optional = true }
+serde = { workspace = true, features = ["derive"], optional = true }
 
 [dev-dependencies]
-criterion = { version = "0.8", features = ["html_reports"] }
-
-[[bench]]
-name = "action_storage"
-harness = false
+allocation-counter = "0.8"
+benchmark = { path = "../../benchmark" }
 
 [lints]
 workspace = true
 
 [features]
-default = ["std", "tracing"]
+default = ["std"]
 std = ["motiongfx_interp/std"]
-tracing = ["dep:tracing"]
-# Records dropped clips on the compiled `Track` for editor tooling.
-diagnostics = []
+# Transitions can be saved and sent.
+serde = ["dep:serde"]
+# The same results on every platform, bit by bit: for a game's
+# simulation, or anything that is played back somewhere else.
+deterministic = ["motiongfx_interp/deterministic"]

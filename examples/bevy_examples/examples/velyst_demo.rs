@@ -1,7 +1,6 @@
 use bevy::diagnostic::DiagnosticsStore;
 use bevy::prelude::*;
 use bevy_examples::timeline_movement;
-use bevy_motiongfx::BevyMotionGfxPlugin;
 use bevy_motiongfx::prelude::*;
 use velyst_motiongfx::prelude::*;
 use velyst_motiongfx::velyst::VelystPlugin;
@@ -27,11 +26,7 @@ fn main() {
         .run();
 }
 
-fn setup(
-    mut commands: Commands,
-    mut motiongfx: ResMut<MotionGfxManager>,
-    asset_server: Res<AssetServer>,
-) {
+fn setup(mut commands: Commands, asset_server: Res<AssetServer>) {
     commands.spawn((
         Camera2d,
         Camera {
@@ -53,8 +48,6 @@ fn setup(
         },
         PerfMetrics,
     ));
-
-    let mut b = motiongfx.create_builder();
 
     let plot = commands
         .spawn((
@@ -89,29 +82,25 @@ fn setup(
         .id();
 
     let frag = [
-        b.act(grid, path!(KanvaAnim.t), |_| 1.0)
+        act(grid, path!(KanvaAnim.t), to(1.0))
             .with_ease(ease::cubic::ease_in_out)
             .play(s(2)),
-        b.act(circle, path!(KanvaAnim.t), |_| 1.0)
+        act(circle, path!(KanvaAnim.t), to(1.0))
             .with_ease(ease::cubic::ease_in_out)
             .play(s(1)),
-        b.act(equation, path!(KanvaAnim.t), |_| 1.0)
+        act(equation, path!(KanvaAnim.t), to(1.0))
             .with_ease(ease::cubic::ease_in_out)
             .play(s(2)),
-        b.act(plot, path!(VPlotFunc.data.circle_x), |_| 3.0)
+        act(plot, path!(VPlotFunc.data.circle_x), to(3.0))
             .with_ease(ease::cubic::ease_in_out)
             .play(s(2)),
-        b.act(plot, path!(VPlotFunc.data.circle_y), |_| 4.0)
+        act(plot, path!(VPlotFunc.data.circle_y), to(4.0))
             .with_ease(ease::cubic::ease_in_out)
             .play(s(2)),
     ]
     .ord_chain();
 
-    let timeline = b.compile(frag.compile());
-    commands.spawn((
-        motiongfx.add_timeline(timeline),
-        RealtimePlayer::new().with_playing(true),
-    ));
+    commands.spawn(BevyTimeline::new(frag));
 }
 
 #[derive(Component)]

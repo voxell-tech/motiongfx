@@ -31,6 +31,21 @@ Families: `sine`, `quad`, `cubic`, `quart`, `quint`, `expo`, `circ`,
 `back`, `elastic`, `bounce`. They follow the definitions from
 [easings.net](https://easings.net/).
 
+## Springs
+
+A `Spring` is the other way to get from one value to another: it takes
+the time its two numbers say, and can start at any speed. `weights`
+returns, for any time since it started, which share of the way is left
+and what the speed at the start adds. Nothing has to be stepped.
+
+```rust
+use motiongfx_interp::spring::Spring;
+
+let spring = Spring::BOUNCY;
+let (left, _) = spring.weights(0.2);
+let x = 10.0 - 10.0 * left; // From 0 to 10.
+```
+
 ## Interpolation
 
 `Interpolation` blends two values of the same type by a progress
@@ -64,6 +79,11 @@ reuses the built-in integer impls under a marker.
 The `std` feature is on by default and uses the standard library's
 float intrinsics. With it disabled, the same math goes through
 [`libm`](https://crates.io/crates/libm) and the crate is `no_std`.
+
+What the standard library returns for a sine or a power depends on the
+platform. With the feature `deterministic` it is `libm` in any case,
+and the results are the same everywhere, bit by bit: for the
+simulation of a multiplayer game, or a recording of only its input.
 
 ## Join the community!
 

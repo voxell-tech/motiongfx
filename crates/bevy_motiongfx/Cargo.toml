@@ -25,13 +25,11 @@ bevy_time = { workspace = true }
 bevy_asset = { workspace = true, optional = true }
 bevy_transform = { workspace = true, optional = true }
 bevy_color = { workspace = true, optional = true }
-bevy_reflect = { workspace = true, optional = true, features = ["uuid"] }
+bevy_reflect = { workspace = true, optional = true }
 
 # other
-serde = { workspace = true, features = ["derive"] }
-indexmap = { workspace = true, features = ["serde"], optional = true }
+serde_json = { workspace = true, optional = true }
 tracing = { workspace = true, optional = true }
-ron = { workspace = true, optional = true }
 
 [dev-dependencies]
 bevy = { workspace = true, features = ["bevy_pbr"] }
@@ -40,7 +38,7 @@ bevy = { workspace = true, features = ["bevy_pbr"] }
 workspace = true
 
 [features]
-default = ["std", "tracing", "asset", "transform", "color"]
+default = ["std", "asset", "transform", "color"]
 std = [
     "motiongfx/std",
     "motiongfx_scene?/std",
@@ -49,26 +47,14 @@ std = [
     "bevy_platform/std",
     "bevy_time/std",
 ]
-tracing = [
-    "dep:tracing",
-    "motiongfx/tracing",
-    "motiongfx_scene?/tracing",
-]
-diagnostics = [
-    "motiongfx/diagnostics",
-    "motiongfx_scene?/diagnostics",
-]
 asset = ["dep:bevy_asset"]
 transform = ["dep:bevy_transform"]
 color = ["dep:bevy_color"]
 scene = [
     "dep:motiongfx_scene",
-    "dep:indexmap",
-    "dep:ron",
+    "dep:serde_json",
     "dep:bevy_reflect",
-    "tracing",
-    "bevy_math/serialize",
-    "bevy_transform/bevy_reflect",
+    "dep:tracing",
     "asset",
     "transform",
 ]

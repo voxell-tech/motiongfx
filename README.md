@@ -21,29 +21,31 @@ https://github.com/user-attachments/assets/3f49367d-6163-449d-9f5a-581436443eb2
 
 - **Backend agnostic**: MotionGfx describes what changes and leaves
   drawing to the backend.
-- **Just code**: Scenes are plain Rust, built with loops, functions
-  and variables.
-- **Relative actions**: Each action starts from the field's current
-  value, so steps chain naturally.
-- **Two-way playback**: Play at any speed, in either direction, or
+- **Just code**: Animations are plain Rust, built with loops,
+  functions and variables.
+- **Or a document**: A scene can be a file that people and agents
+  change together while it plays.
+- **A function of time**: Play at any speed, in either direction, or
   jump to any frame without re-simulating.
-- **Batteries included**: Common easing and interpolation functions
-  are built in.
+- **Always open**: Change a timeline while it plays. What starts takes
+  over from what runs, at the speed it has.
+- **Batteries included**: Springs and common easing and interpolation
+  functions are built in.
 
 ## Example
 
 ```rust
 // Move a ball up, then back down.
-let track = [
-    b.act(ball, path!(Ball.y), |_| 30.0)
+let bounce = [
+    act(ball, path!(Ball.y), to(30.0))
         .with_ease(ease::quad::ease_out)
         .play(ms(600)),
-    b.act(ball, path!(Ball.y), |_| 140.0)
+    act(ball, path!(Ball.y), to(140.0))
         .with_ease(ease::quad::ease_in)
         .play(ms(600)),
 ]
-.ord_chain()
-.compile();
+.ord_chain();
+let mut timeline = Timeline::from(bounce);
 ```
 
 <p align="center">
@@ -55,9 +57,39 @@ let track = [
 - [Website](https://motiongfx.voxell.dev): guides and live demos.
 - [`motiongfx`](crates/motiongfx): the core crate, with a full
   walkthrough.
+- [`motiongfx_scene`](crates/motiongfx_scene): animations as
+  documents.
 - [`bevy_motiongfx`](crates/bevy_motiongfx): the Bevy backend.
+- [Migrating](MIGRATING.md): from 0.5 to 0.6.
 - [Moxie](https://github.com/voxell-tech/moxie): a visual editor for
   MotionGfx.
+
+## Performance
+
+What users do with timelines is measured in
+[`benches/timeline`](crates/motiongfx/benches/timeline), from the
+first frame to clips that change while they play.
+
+```sh
+cargo bench -p motiongfx                      # what everything costs
+cargo bench -p motiongfx -- "all move"        # only some of it
+cargo bench -p motiongfx -- --against main    # better or worse than a commit
+cargo bench -p motiongfx -- --against 0.5     # or than that release
+cargo bench -p motiongfx -- --help            # JSON, and more
+cargo bench -p benchmark                      # scenes, and frames of a Bevy app
+```
+
+It takes about a minute, and a few for a comparison, as the other
+version is built first. Both are run in turn, and compared by what the
+computer cannot disturb: instructions, allocations and bytes stay the
+same however busy it is. Cycles are compared as well, as only they
+have the time that memory takes, but only a large difference counts.
+It fails if anything became worse. On Linux the counters need
+`kernel.perf_event_paranoid` at 2 or less.
+
+What has to stay exactly so, such as that a frame allocates nothing,
+is in [`cost.rs`](crates/motiongfx/tests/cost.rs) with the other
+tests.
 
 ## Inspirations and Similar Projects
 

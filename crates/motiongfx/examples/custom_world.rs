@@ -2,22 +2,6 @@ use std::collections::HashMap;
 
 use motiongfx::prelude::*;
 
-struct World {
-    registry: Registry,
-    subject_world: SubjectWorld,
-}
-
-impl World {
-    pub fn new() -> Self {
-        Self {
-            registry: Registry::new(),
-            subject_world: SubjectWorld {
-                world: HashMap::new(),
-            },
-        }
-    }
-}
-
 // Ideally, the world should be able to erase the subject types more
 // efficiently (like the Bevy's ECS world).
 #[derive(Debug)]
@@ -49,94 +33,38 @@ struct Line {
 }
 
 fn main() {
-    let mut world = World::new();
+    let mut world = SubjectWorld {
+        world: HashMap::from([
+            (Id(0), Subject::Point(Point::default())),
+            (Id(1), Subject::Line(Line::default())),
+        ]),
+    };
 
-    // Spawn in some subjects.
-    world
-        .subject_world
-        .world
-        .insert(Id(0), Subject::Point(Point::default()));
-    world
-        .subject_world
-        .world
-        .insert(Id(1), Subject::Line(Line::default()));
-
-    let mut builder = world.registry.create_builder();
-
-    // Create the track.
-    let track = [
-        builder
-            .act_builder(Id(0), path!(Point.x), |x| x + 72.0)
-            .with_interp(linear_f32)
-            .play(s(1)),
+    let mut timeline = Timeline::from(
         [
-            builder
-                .act_builder(Id(1), path!(Line.p0.y), |y| y + 42.0)
-                .with_interp(linear_f32)
+            act(Id(0), path!(Point.x), by(72.0)).play(s(1)),
+            [
+                act(Id(1), path!(Line.p0.y), by(42.0)).play(s(2)),
+                // `Point` does not say how it is interpolated.
+                act_with(
+                    Id(1),
+                    path!(Line.p1),
+                    to(Point { x: 6.0, y: 6.0 }),
+                    linear_point,
+                )
                 .play(s(2)),
-            builder
-                .act_builder(Id(1), path!(Line.p1), |_| Point {
-                    x: 6.0,
-                    y: 6.0,
-                })
-                .with_interp(linear_point)
-                .play(s(2)),
+            ]
+            .ord_all(),
         ]
-        .ord_all(),
-    ]
-    .ord_chain();
-
-    // Compile into a timeline.
-    let mut timeline = builder.compile(track.compile());
-
-    // Bake actions into segments.
-    timeline.bake_actions(&world.registry, &world.subject_world);
-
-    // Change the target time.
-    timeline.set_target_time(cs(150));
-
-    // Check the values before sampling:
-    println!("Before: {:?}", world.subject_world);
-
-    // Queue and sample the actions.
-    timeline.queue_actions();
-    timeline.sample_queued_actions(
-        &world.registry,
-        &mut world.subject_world,
+        .ord_chain(),
     );
 
-    // Check the values after sampling:
-    println!("After:  {:?}\n", world.subject_world);
-
-    let new_target_time = s(7);
-
-    // Set target time to after total track duration
-    timeline.set_target_time(new_target_time);
-
-    println!("timeline target time set to: {:?}", new_target_time);
-
-    println!(
-        "# Before sampling \ncurrent time: {:?},\ntarget time: {:?}",
-        timeline.curr_time(),
-        timeline.target_time(),
-    );
-    println!(
-        "target time clamped to current track's duration ({:?})\n",
-        timeline.curr_track().duration()
-    );
-
-    // Queue and sample the actions.
-    timeline.queue_actions();
-    timeline.sample_queued_actions(
-        &world.registry,
-        &mut world.subject_world,
-    );
-
-    println!(
-        "# After sampling: \ncurrent time: {:?},\ntarget time: {:?}\n",
-        timeline.curr_time(),
-        timeline.target_time(),
-    );
+    println!("Before:   {:?}", world.world);
+    let mut playhead = Playhead::new();
+    for time in [ms(1500), s(7), s(0)] {
+        timeline.apply(playhead.seek(time), &mut world);
+        println!("At {time:?}: {:?}", world.world);
+    }
 }
 
 impl SubjectSource<Id, Point> for SubjectWorld {
@@ -179,13 +107,9 @@ impl SubjectSource<Id, Line> for SubjectWorld {
     }
 }
 
-fn linear_f32(a: &f32, b: &f32, t: f32) -> f32 {
-    *a + (*b - *a) * t
-}
-
 fn linear_point(a: &Point, b: &Point, t: f32) -> Point {
     Point {
-        x: linear_f32(&a.x, &b.x, t),
-        y: linear_f32(&a.y, &b.y, t),
+        x: f32::interp(&a.x, &b.x, t),
+        y: f32::interp(&a.y, &b.y, t),
     }
 }

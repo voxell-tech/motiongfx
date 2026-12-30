@@ -12,20 +12,23 @@ repository.workspace = true
 [dependencies]
 motiongfx = { workspace = true }
 serde = { workspace = true, features = ["derive", "alloc"] }
-typarena = { workspace = true }
-hashbrown = { workspace = true, features = ["default-hasher", "serde"] }
-educe = { workspace = true, features = ["Default", "Debug", "Clone", "PartialEq"] }
-
-[dev-dependencies]
-serde_json = "1"
-ron = { workspace = true }
-uuid = { workspace = true, features = ["v4", "serde"] }
+serde_json = { workspace = true, features = ["alloc"] }
+hashbrown = { workspace = true, features = ["default-hasher"] }
+schemars = { workspace = true, optional = true }
 
 [features]
 default = ["std"]
-std = ["serde/std", "motiongfx/std"]
-tracing = ["motiongfx/tracing"]
-diagnostics = ["motiongfx/diagnostics"]
+std = [
+    "serde/std",
+    "serde_json/std",
+    "motiongfx/std",
+    "schemars?/std",
+]
+# The same results on every platform, bit by bit: for a game's
+# simulation, or anything that is played back somewhere else.
+deterministic = ["motiongfx/deterministic"]
+# The JSON Schema of a scene.
+schemars = ["dep:schemars"]
 
 [lints]
 workspace = true

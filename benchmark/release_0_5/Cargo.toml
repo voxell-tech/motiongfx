@@ -1,0 +1,21 @@
+# The benchmark `timeline` with version 0.5 as it was released.
+[package]
+name = "benchmark_release_0_5"
+version = "0.5.0"
+edition = "2024"
+publish = false
+autobins = false
+
+[[bench]]
+name = "timeline"
+path = "main.rs"
+harness = false
+
+[dependencies]
+benchmark = { path = ".." }
+motiongfx = "=0.5.0"
+
+[profile.bench]
+codegen-units = 1
+
+[workspace]

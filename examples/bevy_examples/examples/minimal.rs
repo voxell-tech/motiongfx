@@ -1,6 +1,4 @@
 use bevy::prelude::*;
-use bevy_motiongfx::BevyMotionGfxPlugin;
-use bevy_motiongfx::manager::TimelineComplete;
 use bevy_motiongfx::prelude::*;
 
 fn main() {
@@ -25,14 +23,16 @@ fn setup(mut commands: Commands) {
             .looking_at(Vec3::ZERO, Vec3::Y),
     ));
 }
-fn log_complete(_: On<Add<TimelineComplete>>) {
-    info!("Timeline is complete")
+
+fn log_complete(ended: On<SectionEnded>) {
+    if ended.is_last {
+        info!("Timeline is complete");
+    }
 }
 
 /// Creates the timeline and plays it.
 fn build_timeline(
     mut commands: Commands,
-    mut motiongfx: ResMut<MotionGfxManager>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
@@ -49,25 +49,18 @@ fn build_timeline(
         .id();
 
     // Build the timeline.
-    let mut b = motiongfx.create_builder();
     let track = [
-        b.act(cube_id, path!(Transform.translation.x), |x| x + 6.0)
+        act(cube_id, path!(Transform.translation.x), by(6.0))
             .play(s(1)),
-        b.act(
+        act(
             cube_mat_id,
             path!(StandardMaterial.base_color),
-            |_| Srgba::RED.into(),
+            to(Srgba::RED.into()),
         )
         .play(s(1)),
     ]
-    .ord_all()
-    .compile();
-
-    let timeline = b.compile(track);
+    .ord_all();
 
     // Spawns the timeline and start playing.
-    commands.spawn((
-        motiongfx.add_timeline(timeline),
-        RealtimePlayer::new().with_playing(true),
-    ));
+    commands.spawn(BevyTimeline::new(track));
 }

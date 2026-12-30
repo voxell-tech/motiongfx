@@ -2,7 +2,6 @@ use bevy::color::palettes;
 use bevy::light::NotShadowCaster;
 use bevy::prelude::*;
 use bevy_examples::timeline_movement;
-use bevy_motiongfx::BevyMotionGfxPlugin;
 use bevy_motiongfx::prelude::*;
 
 fn main() {
@@ -15,7 +14,6 @@ fn main() {
 
 fn spawn_timeline(
     mut commands: Commands,
-    mut motiongfx: ResMut<MotionGfxManager>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut meshes: ResMut<Assets<Mesh>>,
 ) {
@@ -52,7 +50,6 @@ fn spawn_timeline(
     }
 
     // Build the timeline.
-    let mut b = motiongfx.create_builder();
     let mut cube_tracks = Vec::with_capacity(CAPACITY);
 
     for w in 0..WIDTH {
@@ -63,24 +60,21 @@ fn spawn_timeline(
             let circ_ease = ease::circ::ease_in_out;
 
             let track = [
-                b.act(cube_id, path!(Transform.scale), |_| {
-                    Vec3::splat(0.9)
-                })
+                act(
+                    cube_id,
+                    path!(Transform.scale),
+                    to(Vec3::splat(0.9)),
+                )
                 .with_ease(circ_ease)
                 .play(s(1)),
-                b.act(cube_id, path!(Transform.translation.x), |x| {
-                    x + 1.0
-                })
-                .with_ease(circ_ease)
-                .play(s(1)),
-                b.act(cube_id, path!(Transform.rotation), |_| {
-                    Quat::from_euler(
-                        EulerRot::XYZ,
-                        0.0,
-                        f32::to_radians(90.0),
-                        0.0,
-                    )
-                })
+                act(cube_id, path!(Transform.translation.x), by(1.0))
+                    .with_ease(circ_ease)
+                    .play(s(1)),
+                act(
+                    cube_id,
+                    path!(Transform.rotation),
+                    to(Quat::from_rotation_y(f32::to_radians(90.0))),
+                )
                 .with_ease(circ_ease)
                 .play(s(1)),
             ]
@@ -90,13 +84,9 @@ fn spawn_timeline(
         }
     }
 
-    let track = cube_tracks.ord_flow(cs(1)).compile();
-    let timeline = b.compile(track);
+    let track = cube_tracks.ord_flow(cs(1));
 
-    commands.spawn((
-        motiongfx.add_timeline(timeline),
-        RealtimePlayer::new().with_playing(true),
-    ));
+    commands.spawn(BevyTimeline::new(track));
 }
 
 fn setup(mut commands: Commands) {

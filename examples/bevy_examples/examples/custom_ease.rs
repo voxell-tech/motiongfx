@@ -1,7 +1,6 @@
 use bevy::color::palettes;
 use bevy::prelude::*;
 use bevy_examples::timeline_movement;
-use bevy_motiongfx::BevyMotionGfxPlugin;
 use bevy_motiongfx::prelude::*;
 
 fn main() {
@@ -14,7 +13,6 @@ fn main() {
 
 fn spawn_timeline(
     mut commands: Commands,
-    mut motiongfx: ResMut<MotionGfxManager>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
@@ -32,20 +30,13 @@ fn spawn_timeline(
         .id();
 
     // Build the timeline.
-    let mut b = motiongfx.create_builder();
+    let track =
+        act(cube_id, path!(Transform.translation.x), by(10.0))
+            // A custom 10 step easing.
+            .with_ease(|t| ((t * 10.0) as u32) as f32 / 10.0)
+            .play(s(1));
 
-    let track = b
-        .act(cube_id, path!(Transform.translation.x), |x| x + 10.0)
-        // A custom 10 step easing.
-        .with_ease(|t| ((t * 10.0) as u32) as f32 / 10.0)
-        .play(s(1))
-        .compile();
-
-    let timeline = b.compile(track);
-    commands.spawn((
-        motiongfx.add_timeline(timeline),
-        RealtimePlayer::new().with_playing(true),
-    ));
+    commands.spawn(BevyTimeline::new(track));
 }
 
 fn setup(mut commands: Commands) {

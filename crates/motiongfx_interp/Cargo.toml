@@ -16,3 +16,6 @@ workspace = true
 [features]
 default = ["std"]
 std = []
+# The same results on every platform, bit by bit: for a game's
+# simulation, or anything that is played back somewhere else.
+deterministic = []

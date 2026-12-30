@@ -1,0 +1,14 @@
+{
+  "stage": {
+    "cube": { "Transform.translation": [0, 0, 0] }
+  },
+  "nodes": {
+    "slide": {
+      "kind": "act",
+      "subject": "cube",
+      "field": "Transform.translation.x",
+      "to": 6,
+      "motion": { "secs": 1, "ease": "cubic.ease_in_out" }
+    }
+  }
+}

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/*", "examples/*", ]
+members = ["benchmark", "crates/*", "examples/*"]
 
 [workspace.package]
 version = "0.5.0"
@@ -34,16 +34,12 @@ velyst = "0.1.0"
 
 # other
 field_path = "0.6.0"
-typarena = { version = "0.1.0", features = ["send", "sync"] }
 libm = "0.2"
-nonempty = { version = "0.12", default-features = false }
 hashbrown = { version = "0.17", default-features = false }
-indexmap = { version = "2.14", default-features = false }
-uuid = { version = "1.24", default-features = false }
 tracing = { version = "0.1", default-features = false }
 serde = { version = "1", default-features = false }
-educe = { version = "0.8.1", default-features = false }
-ron = { version = "0.12", default-features = false, features = ["std"] }
+serde_json = { version = "1", default-features = false }
+schemars = { version = "1", default-features = false, features = ["derive"] }
 peniko = { version = "0.6", default-features = false }
 vello = "0.11.0"
 winit = "0.30"
@@ -59,3 +55,8 @@ opt-level = 1
 # Enable a large amount of optimization in the dev profile for dependencies.
 [profile.dev.package."*"]
 opt-level = 3
+
+# One unit, so that what is measured depends less on how code is cut
+# into several.
+[profile.bench]
+codegen-units = 1

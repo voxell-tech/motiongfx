@@ -32,7 +32,7 @@ impl Plugin for VelystMotionGfxPlugin {
             PostUpdate,
             (clear_kanva_mods, animate_kanva_anim)
                 .chain()
-                .after(MotionGfxSystems::Sample)
+                .after(MotionGfxSystems::Apply)
                 .in_set(VelystSet::PostLayout),
         );
     }

@@ -92,9 +92,9 @@ fn trace_bez_path_range(
 
     let start_scaled = t_start * n as f64;
     let end_scaled = t_end * n as f64;
-    let start_seg = start_scaled.floor() as usize;
+    let start_seg = start_scaled as usize;
     let start_frac = start_scaled - start_seg as f64;
-    let end_seg = end_scaled.floor() as usize;
+    let end_seg = end_scaled as usize;
     let end_frac = end_scaled - end_seg as f64;
 
     // Split at each `MoveTo` so every segment knows whether it starts

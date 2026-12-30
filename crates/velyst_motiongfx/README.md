@@ -84,22 +84,9 @@ Animate `KanvaAnim.t` to `1.0` on a timeline:
 
 ```rust
 # #[path = "docs/scene.rs"] mod _doc; use _doc::*;
-fn play(
-    mut commands: Commands,
-    mut motiongfx: ResMut<MotionGfxManager>,
-    grid: Entity,
-) {
-    let mut b = motiongfx.create_builder();
-    let track = b
-        .act(grid, path!(KanvaAnim.t), |_| 1.0)
-        .play(s(2))
-        .compile();
-    let timeline = b.compile(track);
-
-    commands.spawn((
-        motiongfx.add_timeline(timeline),
-        RealtimePlayer::new().with_playing(true),
-    ));
+fn play(mut commands: Commands, grid: Entity) {
+    let draw = act(grid, path!(KanvaAnim.t), to(1.0)).play(s(2));
+    commands.spawn(BevyTimeline::new(draw));
 }
 ```
 
