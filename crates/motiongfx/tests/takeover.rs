@@ -141,3 +141,35 @@ fn a_curve_without_an_end_can_take_over() {
     // At 10 a second, for a second.
     assert!((value.unwrap() - 15.0).abs() < 0.01, "{value:?}");
 }
+
+/// The first of two cues in a frame has moved nothing when the second
+/// takes over, so the speed is that of the clip before both.
+#[test]
+fn of_two_cues_in_one_frame_the_first_changes_nothing() {
+    let go = |goal| act((), path!(f32), to(goal));
+    let path = |goals: &[f32]| {
+        let mut timeline =
+            Timeline::<World<f32>>::from(go(10.0).play(s(1)));
+        for goal in goals {
+            let cue = go(*goal).spring(Spring::SMOOTH);
+            timeline.insert(ms(500), cue);
+        }
+        timeline.capture(&World(0.0));
+        let times = (500..1500).step_by(20).map(ms);
+        let value =
+            |at| timeline.source_at::<(), f32>(&(), at).unwrap();
+        times.map(value).collect::<Vec<_>>()
+    };
+    assert_eq!(path(&[-20.0]), path(&[30.0, 50.0, -20.0]));
+
+    // One that is there at once has moved it, and stopped it.
+    let mut timeline =
+        Timeline::<World<f32>>::from(go(10.0).play(s(1)));
+    timeline.insert(ms(500), go(3.0).play(s(0)));
+    timeline.insert(ms(500), go(3.0).spring(Spring::SMOOTH));
+    timeline.capture(&World(0.0));
+    assert_eq!(
+        timeline.source_at::<(), f32>(&(), ms(550)),
+        Some(3.0)
+    );
+}

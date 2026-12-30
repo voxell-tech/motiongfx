@@ -381,23 +381,27 @@ impl<I, S: Clone + ThreadSafe> Subject<I, S> {
             let source =
                 source.get_or_insert_with(|| baseline.clone());
             let start = key.0;
-            let mut is_moving = false;
+            for &(_, nr, at) in &todo.earlier {
+                self.lanes[nr].clips[at].write(start, source);
+            }
+            self.lanes[nr].clips[at].body.bake(source);
+            self.last_to_move(start, &mut todo.earlier);
+            let is_moving =
+                todo.earlier.iter().any(|&(_, nr, at)| {
+                    start < self.lanes[nr].clips[at].end()
+                });
+            if !is_moving {
+                continue;
+            }
+            let clip = self.lanes[nr].clips[at].clip();
+            let Some(lead) = clip.motion.lead() else {
+                continue;
+            };
             for &(_, nr, at) in &todo.earlier {
                 let placed = &self.lanes[nr].clips[at];
-                placed.write(start, source);
-                is_moving |=
-                    placed.start() < start && start < placed.end();
+                placed.write_ahead(start, lead, source);
             }
-            let placed = &mut self.lanes[nr].clips[at];
-            placed.body.bake(source);
-            let lead = placed.clip().motion.lead();
-            if let Some(lead) = lead.filter(|_| is_moving) {
-                for &(_, nr, at) in &todo.earlier {
-                    let placed = &self.lanes[nr].clips[at];
-                    placed.write_ahead(start, lead, source);
-                }
-                self.lanes[nr].clips[at].body.lead_to(source);
-            }
+            self.lanes[nr].clips[at].body.lead_to(source);
         }
         for lane in &mut self.lanes {
             if let Some(from) = lane.dirty_from.take() {
@@ -450,6 +454,27 @@ impl<I, S: Clone + ThreadSafe> Subject<I, S> {
                 earlier.push((before.key(), nr, count - 1));
             }
         }
+        earlier.sort_unstable();
+    }
+
+    /// Goes back from what a clip takes over from at `start` to what
+    /// has moved until then: a clip that starts then as well has not,
+    /// unless it is done at once.
+    fn last_to_move(
+        &self,
+        start: Duration,
+        earlier: &mut Vec<(Key, usize, usize)>,
+    ) {
+        earlier.retain_mut(|(key, nr, at)| {
+            let clips = &self.lanes[*nr].clips;
+            let before = clips[..=*at]
+                .iter()
+                .rposition(|p| p.start() < start || p.end() == start);
+            before.is_some_and(|before| {
+                (*key, *at) = (clips[before].key(), before);
+                true
+            })
+        });
         earlier.sort_unstable();
     }
 
