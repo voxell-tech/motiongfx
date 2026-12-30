@@ -213,6 +213,68 @@ fn a_refused_batch_changes_nothing() {
     }
 }
 
+/// Also if they have no order, the same one, or whatever somebody has
+/// typed in.
+#[test]
+fn a_node_comes_to_be_where_it_is_put() {
+    let orders = [
+        "", "", "", "-1", "0", "00", "01", "1", "10", "a", "a", "a0",
+        "a0", "a00", "z", "é", "é",
+    ];
+    let mut random = Random(5);
+    for _ in 0..300 {
+        let mut nodes = json!({ "all": { "kind": "chain" } });
+        for nr in 0..5 {
+            nodes[format!("n{nr}")] = json!({ "kind": "pause",
+                "in": "all", "order": random.pick(&orders) });
+        }
+        let scene = common::scene(json!({ "nodes": nodes }));
+        let all = Some("all".into());
+        let names = |scene: &Scene| {
+            let children = scene.children(all.as_ref());
+            children.into_iter().cloned().collect::<Vec<_>>()
+        };
+        let before = names(&scene);
+        for (nr, sibling) in before.iter().enumerate() {
+            for (at, place) in [
+                (Place::Start, 0),
+                (Place::Before(sibling.clone()), nr),
+                (Place::After(sibling.clone()), nr + 1),
+                (Place::End, before.len()),
+            ] {
+                let mut now = scene.clone();
+                let new = Branch::pause(1.0).id("new");
+                let (parent, ids) = (all.clone(), &mut Ids::new(1));
+                now.insert(parent, Some(at.clone()), new, ids)
+                    .unwrap();
+                let mut after = before.clone();
+                after.insert(place, "new".into());
+                assert_eq!(names(&now), after, "{at:?} {scene:#?}");
+
+                // The same for one of them.
+                let id = random.pick(&before).unwrap();
+                if id == *sibling {
+                    continue;
+                }
+                let edit = Edit::Move {
+                    id: id.clone(),
+                    parent: all.clone(),
+                    at: Some(at.clone()),
+                };
+                let mut now = scene.clone();
+                now.apply(edit, ids).unwrap();
+                after.retain(|other| *other != id);
+                for other in &mut after {
+                    if &**other == "new" {
+                        *other = id.clone();
+                    }
+                }
+                assert_eq!(names(&now), after, "{at:?} {scene:#?}");
+            }
+        }
+    }
+}
+
 /// Taking an edit back is not refused because of what somebody else
 /// did since then, and does not undo that.
 #[test]

@@ -4,7 +4,7 @@ use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::string::String;
 use alloc::vec::Vec;
-use core::{fmt, mem};
+use core::{fmt, iter, mem};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -81,6 +81,9 @@ pub enum Edit {
     Restore(Restore),
 }
 
+/// Properties of nodes, by their ids.
+type Properties = BTreeMap<NodeId, Map<String, Value>>;
+
 /// Values of a scene, whether they make sense or not.
 #[derive(
     Clone, Debug, Default, PartialEq, Serialize, Deserialize,
@@ -95,7 +98,7 @@ pub struct Restore {
     pub nodes: BTreeMap<NodeId, Value>,
     /// Properties of nodes that are there. `null` takes one away.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-    pub properties: BTreeMap<NodeId, Map<String, Value>>,
+    pub properties: Properties,
     /// Fields of subjects on the stage. `null` takes one away, or all
     /// of a subject.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -164,14 +167,15 @@ impl Scene {
                 self.node(&id)?;
                 self.check_parent(parent.as_ref(), Some(&id))?;
                 let at = at.unwrap_or(Place::End);
-                let order =
+                let (order, mut properties) =
                     self.order(parent.as_ref(), &at, Some(&id))?;
                 let place = Map::from_iter([
                     ("in".into(), parent.map(String::from).into()),
                     ("order".into(), order.into()),
                 ]);
+                properties.insert(id, place);
                 Restore {
-                    properties: [(id, place)].into(),
+                    properties,
                     ..Restore::default()
                 }
             }
@@ -361,15 +365,17 @@ impl Scene {
         ids: &mut Ids,
     ) -> Result<(NodeId, Restore), EditError> {
         self.check_parent(parent.as_ref(), None)?;
+        let mut properties = Properties::new();
         if at.is_some() || branch.node.order.is_empty() {
             let at = at.unwrap_or(Place::End);
-            branch.node.order =
+            (branch.node.order, properties) =
                 self.order(parent.as_ref(), &at, None)?;
         }
         let mut nodes = BTreeMap::new();
         let id = self.unfold(parent, branch, ids, 0, &mut nodes)?;
         let change = Restore {
             nodes,
+            properties,
             ..Restore::default()
         };
         Ok((id, change))
@@ -419,7 +425,8 @@ impl Scene {
         for mut child in children {
             let order = &mut child.node.order;
             if order.is_empty() {
-                *order = between(last.as_deref(), None);
+                let end = between(last.as_deref(), None);
+                *order = end.unwrap_or_default();
             }
             last = last.max(Some(order.clone()));
             self.unfold(
@@ -519,23 +526,25 @@ impl Scene {
 
     /// The order of a node that comes to be at `at`, next to all its
     /// siblings but `without`.
+    ///
+    /// There is no room between two that have the same order, or none.
+    /// Then as many of those after it as have to get one too.
     fn order(
         &self,
         parent: Option<&NodeId>,
         at: &Place,
         without: Option<&NodeId>,
-    ) -> Result<String, EditError> {
+    ) -> Result<(String, Properties), EditError> {
         let siblings = self
             .children(parent)
             .into_iter()
             .filter(|id| Some(*id) != without)
             .map(|id| (id, &*self.nodes[id].order))
             .collect::<Vec<_>>();
-        let orders = || siblings.iter().map(|(_, order)| *order);
-        let of = |sibling: &NodeId| {
-            let found =
-                siblings.iter().find(|(id, _)| *id == sibling);
-            found.map(|(_, order)| *order).ok_or_else(|| {
+        let place_of = |sibling: &NodeId| {
+            let place =
+                siblings.iter().position(|(id, _)| *id == sibling);
+            place.ok_or_else(|| {
                 let parent = parent.map_or_else(
                     || "at the top".into(),
                     |parent| alloc::format!("in `{parent}`"),
@@ -545,21 +554,30 @@ impl Scene {
                 ))
             })
         };
-        // Two that were put in one place at the same time have the
-        // same order: what comes between them comes after both.
-        Ok(match at {
-            Place::Start => between(None, orders().next()),
-            Place::End => between(orders().next_back(), None),
-            Place::After(sibling) => {
-                let after = of(sibling)?;
-                let next = orders().find(|order| *order > after);
-                between(Some(after), next)
-            }
-            Place::Before(sibling) => {
-                let before = of(sibling)?;
-                let last = orders().rfind(|order| *order < before);
-                between(last, Some(before))
-            }
-        })
+        let place = match at {
+            Place::Start => 0,
+            Place::End => siblings.len(),
+            Place::After(sibling) => place_of(sibling)? + 1,
+            Place::Before(sibling) => place_of(sibling)?,
+        };
+        let (before, after) = siblings.split_at(place);
+        let last = before.last().map(|(_, order)| *order);
+        let orders = (0..=after.len()).find_map(|count| {
+            let end = after.get(count).map(|(_, order)| *order);
+            let orders =
+                iter::successors(between(last, end), |last| {
+                    between(Some(last), end)
+                });
+            let orders = orders.take(count + 1).collect::<Vec<_>>();
+            (orders.len() > count).then_some(orders)
+        });
+        let mut orders = orders.into_iter().flatten();
+        let order = orders.next().unwrap_or_default();
+        let others =
+            after.iter().zip(orders).map(|((id, _), order)| {
+                let order = ("order".into(), order.into());
+                ((*id).clone(), Map::from_iter([order]))
+            });
+        Ok((order, others.collect()))
     }
 }
